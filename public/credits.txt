@@ -1,0 +1,96 @@
+SNOWGLOW: CREDITS AND LICENCES
+
+This file goes with every copy of the game. It names the work of others that the game
+contains, and the terms that work comes under.
+
+
+THE GROUND OF THE REAL PLACES
+
+The real places are made from elevation data that public bodies give away. All of it has
+been changed for the game: cut to a square, resampled to cells of 8 m (80 m for the country
+round the square), joined where two sources meet, rounded to a tenth of a metre and packed.
+The map files (maps/*.bin) stay under the terms of their sources, named here, whatever
+licence the rest of the game comes under.
+
+Kanin with Sella Nevea: sources 1, 2 and 6. Colfosco: 3 and 6. The Sella Ronda: 3, 2 and 6.
+Jackson Hole, Alta with Snowbird, Telluride: 4. Niseko, Hakuba Happo-One: 5.
+
+1. Slovenia. Slovenian Environment Agency (Agencija Republike Slovenije za okolje, ARSO):
+laser scanning of Slovenia (Lasersko skeniranje Slovenije), digital terrain model 1 m.
+Creative Commons Attribution 4.0 International,
+https://creativecommons.org/licenses/by/4.0/
+
+2. Italy. TINITALY 1.1, Istituto Nazionale di Geofisica e Vulcanologia (INGV): Tarquini S.,
+Isola I., Favalli M., Battistini A., Dotta G. (2023), https://doi.org/10.13127/tinitaly/1.1
+Creative Commons Attribution 4.0 International,
+https://creativecommons.org/licenses/by/4.0/
+
+3. South Tyrol. Autonomous Province of Bolzano, South Tyrol: digital terrain model 2.5 m.
+CC0 1.0.
+
+4. United States. U.S. Geological Survey, 3D Elevation Program. Public domain.
+
+5. Japan. Source: Geospatial Information Authority of Japan (国土地理院), GSI Tiles,
+https://maps.gsi.go.jp/development/ichiran.html
+Created by editing GSI Tiles (elevation tiles, from the Fundamental Geospatial Data digital
+elevation model). The edited ground is this game's work and not a product of the Authority.
+
+6. The Alps, the country round each square. Copernicus DEM GLO-30: produced using
+Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018
+provided under COPERNICUS by the European Union and ESA; all rights reserved.
+The organisations in charge of the Copernicus programme by law or by delegation do not
+incur any liability for any use of the Copernicus WorldDEM-30.
+
+The names of the real places say where the ground lies. The game is not connected with any
+resort, lift company, agency or data provider named here, and none of them has endorsed it.
+The villages, lifts and runs on a real place are the game's own.
+
+
+SOFTWARE
+
+three.js, which draws the picture:
+
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+The erosion that cuts the gullies of the generated mountains (src/gen/erosion.ts) follows
+Sebastian Lague's Hydraulic-Erosion, https://github.com/SebLague/Hydraulic-Erosion, which
+implements the method of Hans Theobald Beyer's thesis "Implementation of a method for
+hydraulic erosion" (2015). The MIT License, with the same text as above;
+Copyright (c) 2019 Sebastian Lague.
+
+The desktop app also contains Electron (the MIT License; Copyright (c) Electron
+contributors, Copyright (c) 2013-2020 GitHub Inc.) and, in it, Chromium with the parts
+Chromium is built from. Their licence texts are inside the app, in Contents/Resources:
+LICENSE.electron.txt and LICENSES.chromium.html.
+
+
+THE GAME ITSELF
+
+The rest was made for this game: its other code, its models and pictures (drawn by that code),
+its sounds and its music (played by that code). It holds no pictures, sounds or typefaces
+from elsewhere.
+
+Snowglow is free software: you may pass it on and change it under the terms of the GNU
+General Public License, version 3 or, at your choice, any later version. It comes without
+any warranty. Its source, with the licence in full, is at
+https://github.com/weide120/snowglow

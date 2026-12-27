@@ -1,0 +1,28 @@
+{
+  "name": "snowglow",
+  "private": true,
+  "version": "0.0.1",
+  "description": "A ski-resort management game that runs in the browser",
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://snowglow.foo/",
+  "repository": "github:weide120/snowglow",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host --port 5273 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --host --port 5274",
+    "typecheck": "tsc --noEmit",
+    "desktop": "vite build && electron desktop/main.js",
+    "desktop:mac": "node desktop/pack.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@types/three": "^0.187.0",
+    "electron": "45.8.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

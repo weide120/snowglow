@@ -1,0 +1,57 @@
+<!doctype html>
+<!--
+  The game at a chosen size, for checking where its windows and buttons land.
+  Open http://localhost:5273/tools/layout/frame.html?w=1024&h=640 while the dev server runs; every
+  other parameter goes on to the game (seed, time, season ...). Then, in the console:
+      await run()        every window and tool in turn, and what is wrong in each
+      await run('lift')  only the states whose name holds "lift"
+      await press()      every button and switch pressed once; says what threw
+  The rules are in audit.js. A size larger than the browser window is drawn smaller; the game inside
+  still believes in the size it was given.
+-->
+<meta charset="utf-8" />
+<title>Snowglow: layout check</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1220; overflow: hidden; }
+  iframe { border: 0; display: block; transform-origin: 0 0; background: #000; }
+</style>
+<iframe id="game"></iframe>
+<script>
+  const q = new URLSearchParams(location.search);
+  const w = Number(q.get('w') ?? 1024);
+  const h = Number(q.get('h') ?? 640);
+  q.delete('w');
+  q.delete('h');
+  if (!q.has('save')) q.set('save', '0');
+  if (!q.has('seed')) q.set('seed', '7');
+  if (!q.has('speed')) q.set('speed', '0');
+  if (!q.has('time')) q.set('time', '11');
+  const frame = document.getElementById('game');
+  frame.width = w;
+  frame.height = h;
+  const fit = () => (frame.style.transform = `scale(${Math.min(1, innerWidth / w, innerHeight / h)})`);
+  fit();
+  addEventListener('resize', fit);
+  frame.src = '/?' + q.toString();
+  frame.addEventListener('load', () => {
+    const s = frame.contentDocument.createElement('script');
+    s.src = '/tools/layout/audit.js';
+    frame.contentDocument.head.appendChild(s);
+  });
+  /** Run the check inside the game and print what it finds. */
+  window.run = async (only = '') => {
+    const win = frame.contentWindow;
+    if (!win.game || !win.layoutCheck) return 'the game is still loading';
+    const lines = await win.layoutCheck(only);
+    for (const l of lines) console.log('LAYOUT ' + l);
+    return lines.length - 1;
+  };
+  /** Press every button once and print what threw. */
+  window.press = async () => {
+    const win = frame.contentWindow;
+    if (!win.game || !win.pressAll) return 'the game is still loading';
+    const lines = await win.pressAll();
+    for (const l of lines) console.log('PRESS ' + l);
+    return lines[0];
+  };
+</script>
