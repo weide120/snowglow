@@ -13,6 +13,7 @@ export interface Buildings {
 const M = () => new THREE.Matrix4();
 
 /** The village as it stood before the resort came: its church and its houses, from the world's own list of them. */
+/** (the lone farms, far out along the valley, are part of it: it is left out only where none of the valley floor is in view) */
 export function createBuildings(world: World, material: THREE.Material): Buildings {
   const b = new MeshBuilder();
   const S = HOUSE_SCALE;
@@ -25,6 +26,5 @@ export function createBuildings(world: World, material: THREE.Material): Buildin
   const mesh = new THREE.Mesh(b.build(), material);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
-  mesh.frustumCulled = false;
   return { mesh, count: world.houses.length };
 }

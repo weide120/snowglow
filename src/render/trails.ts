@@ -10,7 +10,8 @@ import { N, U } from './shared';
  * with banked turns where bikes ride, and the line bikes take down a piste that has been turned
  * over to them. A signpost stands at each end of a trail the year round; the path itself is
  * seen where it is open today: bare earth, or a track rolled in the snow where the owner keeps
- * it open through the winter. Under the snow there is nothing to see.
+ * it open through the winter; a cross-country track is a band of pressed snow with two pairs of
+ * grooves. Under the snow there is nothing to see.
  */
 export interface Trails {
   group: THREE.Group;
@@ -25,6 +26,10 @@ const WORN = rgb('#bfa661');
 /** a path kept open in winter: a track rolled in the snow, a shade greyer than what lies beside it */
 const PACKED = rgb('#d9e0e8');
 const TRACK = rgb('#c6cfda');
+/** a cross-country track: the band a machine has pressed, and the grooves of the two pairs of tracks set in it */
+const PRESSED = rgb('#e3e9f0');
+const GROOVE = rgb('#9fb0c4');
+const EDGE = rgb('#b9c6d6');
 /** on the planning map a trail is a band in the colour of its grade, as a piste is (black lifted to slate, to show over forest) */
 const AID: RGB[] = [rgb('#3fb45f'), rgb('#2f7fe0'), rgb('#e2483d'), rgb('#565e6c')];
 const AID_HALF = 3.4;
@@ -197,6 +202,14 @@ export function createTrails(world: World, material: THREE.Material): Trails {
         const open = t.use === 'path';
         const snowy = t.white >= PATH_CLEAR;
         if (open) any = true;
+        if (t.use === 'track') {
+          // pressed snow from edge to edge, and a pair of grooves on either side: one for each way
+          any = true;
+          strip(pb, line, 2.4, PRESSED, null, 0.22);
+          for (const side of [-1.15, 1.15]) for (const o of [-0.14, 0.14]) strip(pb, lineOf(t, () => side + o), 0.05, GROOVE, null, 0.26);
+          // and the low ridge the machine leaves at either edge, which is what shows it from far off
+          for (const side of [-2.4, 2.4]) strip(pb, lineOf(t, () => side), 0.16, EDGE, null, 0.25);
+        }
         if (open && snowy) strip(pb, line, bike && walk ? 2.0 : 1.6, PACKED, TRACK, 0.24);
         else if (open && walk) strip(pb, line, bike ? 2.0 : 1.6, EARTH, WORN, 0.2);
         if (open && bike && !snowy) {

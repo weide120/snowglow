@@ -8,7 +8,8 @@ import { BUILDING_SCALE } from './buildings';
 import { JACKETS, wearOf } from './guests';
 import { CABLE, CHAIR_SEAT_PITCH, CHAIR_SEAT_Y, HAUL_DROP, STATION_WHEEL_Z, TBAR_LENGTH, TRACK_GAP, addAngleStation, addDragStation, addGlassStation, addGondolaStation, addStation, addTower, buildCabin, buildChair, buildTBar } from './liftParts';
 import { MeshBuilder, RGB, SURF, rgb, scaleRgb } from './meshBuilder';
-import { tune } from './tune';
+import { U } from './shared';
+import { sendInstances, tune } from './tune';
 
 const CARRIER_SCALE = 1.5;
 const at5 = new Float32Array(5);
@@ -34,11 +35,16 @@ export interface LiftViewParts {
   /** a person sitting, and one standing on skis */
   seated: THREE.BufferGeometry;
   standing: THREE.BufferGeometry;
-  /** the same two as they are drawn from across the valley */
+  /** the same two rounded, for whoever is near */
+  seatedFine: THREE.BufferGeometry;
+  standingFine: THREE.BufferGeometry;
+  /** and as they are drawn from across the valley */
   seatedFar: THREE.BufferGeometry;
   standingFar: THREE.BufferGeometry;
   /** beyond this distance from the eye a chair, a cabin and whoever rides it are drawn in a few boxes (as people on the snow are) */
   farAt: number;
+  /** within this distance the riders are the rounded ones */
+  fineAt: number;
   /** height of the ground, for people pulled up the snow */
   groundAt(x: number, z: number): number;
   /** the lift at work in the simulation: where its rope is and who sits on each carrier */
@@ -246,6 +252,7 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
   const seats = type.family === 'cabin' ? 0 : type.seats;
   let riders: THREE.InstancedMesh | null = null;
   let ridersFar: THREE.InstancedMesh | null = null;
+  let ridersFine: THREE.InstancedMesh | null = null;
   const maxRiders = nCarriers * seats;
   /** the colour of whoever sits on each seat while the simulation does not say who it is */
   const seatCol = new Float32Array(Math.max(1, maxRiders) * 3);
@@ -255,6 +262,7 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
       return mesh;
     };
     riders = coloured(instanced(drag || carpet ? parts.standing : parts.seated, parts.riderMaterial, maxRiders, true));
+    ridersFine = coloured(instanced(drag || carpet ? parts.standingFine : parts.seatedFine, parts.riderMaterial, maxRiders, true));
     // (as with people on the snow: far off a few boxes, and no shadow)
     ridersFar = coloured(instanced(drag || carpet ? parts.standingFar : parts.seatedFar, parts.riderMaterial, maxRiders, false));
     const tmpC = new THREE.Color();
@@ -264,7 +272,7 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
       seatCol[i * 3 + 1] = Math.max(tmpC.g, 0.02);
       seatCol[i * 3 + 2] = Math.max(tmpC.b, 0.02);
     }
-    group.add(riders, ridersFar);
+    group.add(riders, ridersFar, ridersFine);
   }
 
   const mtx = new THREE.Matrix4();
@@ -290,10 +298,14 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
   let fc = 0;
   let nr = 0;
   let fr = 0;
+  let gr = 0;
+  let near: THREE.Vector3 | null = null;
   /** Put a rider where `mtx` says, in full or as from far off; `who` when the simulation says who it is, else the seat's own colour. */
-  const seatRider = (far: boolean, who: { look: number; kind: number } | null, seatIndex: number) => {
-    const mesh = far ? ridersFar! : riders!;
-    const i = far ? fr++ : nr++;
+  const seatRider = (far: boolean, who: { look: number; kind: number; board?: boolean } | null, seatIndex: number) => {
+    const p = mtx.elements;
+    const fine = !far && near !== null && (p[12] - near.x) ** 2 + (p[13] - near.y) ** 2 + (p[14] - near.z) ** 2 < parts.fineAt ** 2;
+    const mesh = far ? ridersFar! : fine ? ridersFine! : riders!;
+    const i = far ? fr++ : fine ? gr++ : nr++;
     mesh.setMatrixAt(i, mtx);
     if (who) wearOf(who, mesh.instanceColor!, i);
     else mesh.instanceColor!.setXYZ(i, seatCol[seatIndex * 3], seatCol[seatIndex * 3 + 1], seatCol[seatIndex * 3 + 2]);
@@ -303,8 +315,7 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
     mesh.count = n;
     mesh.visible = n > 0;
     if (n === 0) return;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    sendInstances(mesh);
   };
 
   const seatOrder = SEAT_ORDER[seats] ?? Array.from({ length: seats }, (_, i) => i);
@@ -334,7 +345,8 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
     const sway = 0.035 + (L.windNow > 0 ? Math.min(0.12, L.windNow / 700) : 0);
     const split = eye !== null && tune.liftFar;
     const far2 = (tune.liftFarAt || parts.farAt) ** 2;
-    nc = fc = nr = fr = 0;
+    nc = fc = nr = fr = gr = 0;
+    near = eye;
     for (let k = 0; k < nCarriers; k++) {
       const s = (k * ((total * 2) / nCarriers) + travel) % (total * 2);
       const upward = s < total;
@@ -415,6 +427,7 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
     shown(carriersFar, fc);
     shown(riders, nr);
     shown(ridersFar, fr);
+    shown(ridersFine, gr);
   };
   update(0, false, null, true);
 
@@ -428,6 +441,7 @@ function createLiftView(L: Lift, parts: LiftViewParts): LiftView {
       carriersFar.dispose();
       riders?.dispose();
       ridersFar?.dispose();
+      ridersFine?.dispose();
     },
   };
 }
@@ -452,6 +466,8 @@ function signature(l: Lift): string {
 
 /** A lift this far outside the picture can still throw the shadow of a chair into it when the sun is low. */
 const SHADOW_REACH = 260;
+/** how far below a lift the ground its shadow falls on can lie, in metres: more than any mountain here is high */
+const SHADOW_DROP = 4000;
 
 export function createLiftViews(parts: LiftViewParts): LiftViews {
   const group = new THREE.Group();
@@ -459,6 +475,24 @@ export function createLiftViews(parts: LiftViewParts): LiftViews {
   const frustum = new THREE.Frustum();
   const pm = new THREE.Matrix4();
   const wide = new THREE.Sphere();
+  /**
+   * Can the shadow of what lies in this ball fall into the picture? The ball is followed away from the light,
+   * ball by ball, down to below any ground there is; beyond a count of steps (a sun on the horizon) the answer is yes.
+   */
+  const shadowInSight = (ball: THREE.Sphere): boolean => {
+    const d = U.lightDir.value as THREE.Vector3;
+    const step = Math.max(40, ball.radius);
+    const length = (2 * ball.radius + SHADOW_DROP) / Math.max(0.02, d.y);
+    const steps = Math.ceil(length / step);
+    if (steps > 32) return true;
+    // (balls a radius apart, a little larger, cover the whole sweep; and the shadow's soft edge)
+    wide.radius = step * 1.12 + 30;
+    for (let s = 0; s <= steps; s++) {
+      wide.center.copy(ball.center).addScaledVector(d, -s * step);
+      if (frustum.intersectsSphere(wide)) return true;
+    }
+    return false;
+  };
   const out: LiftViews = {
     group,
     bubblesDown: false,
@@ -497,6 +531,9 @@ export function createLiftViews(parts: LiftViewParts): LiftViews {
           wide.radius += SHADOW_REACH;
           seen = frustum.intersectsSphere(wide);
         }
+        // Not placed is not yet not drawn: the sun's picture is taken from elsewhere. A lift goes into neither
+        // while nothing of it, and nothing of its shadow wherever that may fall, can be in the picture.
+        v.view.group.visible = seen || !cull || !tune.unseen || shadowInSight(v.view.ball);
         v.view.update(dt, out.bubblesDown, camera ? camera.position : null, seen);
       }
     },

@@ -1,6 +1,6 @@
 import { Session, moodWord } from '../game/session';
 import { HIKER_NAMES, SKILL_NAMES } from '../sim/people';
-import { SKI } from '../sim/network';
+import { SKI, XC } from '../sim/network';
 import { Lift, Resort, runsInParts, sectionName } from '../sim/resort';
 import { HudPanel, Tone } from './hud';
 import { wishSection } from './wishes';
@@ -87,13 +87,24 @@ export function visitorsPanel(session: Session, resort: Resort, select: (l: Lift
         // skiers by how well they ski, and people on foot or on bikes by how far they go: whichever the day has
         const by = [0, 0, 0, 0];
         const afoot = [0, 0, 0, 0];
-        for (const g of p.guests) (g.kind === SKI ? by : afoot)[g.skill]++;
-        const most = Math.max(1, ...by, ...afoot);
+        // (and, of the skiers, who rides a board; and who came for the cross-country track)
+        let boards = 0;
+        let nordic = 0;
+        for (const g of p.guests) {
+          if (g.kind === XC) nordic++;
+          else if (g.kind === SKI) {
+            by[g.skill]++;
+            if (g.board) boards++;
+          } else afoot[g.skill]++;
+        }
+        const most = Math.max(1, ...by, ...afoot, nordic);
         const walked = !!p.net.foot || !!p.net.bike || afoot.some((v) => v > 0);
         const skied = !!p.net.ski || by.some((v) => v > 0) || !walked;
         setHtml(
           skill,
           (skied ? SKILL_NAMES.map((name, k) => meter(name, by[k] / most, p.demand[k] > 0 || by[k] > 0 ? `${by[k]}` : 'nothing for them')).join('') : '') +
+            (boards > 0 ? meter('On snowboards', boards / most, `${boards} of them`) : '') +
+            (p.net.xc || nordic > 0 ? meter('Cross-country', nordic / most, `${nordic}`) : '') +
             (walked ? HIKER_NAMES.map((name, k) => meter(name, afoot[k] / most, p.footDemand[k] + p.bikeDemand[k] > 0 || afoot[k] > 0 ? `${afoot[k]}` : 'nothing for them')).join('') : ''),
         );
         const w = p.wishes;

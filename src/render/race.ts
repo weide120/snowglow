@@ -1,10 +1,12 @@
 import * as THREE from 'three/webgpu';
+import { sendInstances, tune } from './tune';
 import { mulberry32 } from '../core/rng';
 import { World } from '../gen/terrain';
 import { Race, courseSpot, racingLine } from '../sim/race';
 import { BUILDING_SCALE } from './buildings';
 import { PERSON_SCALE, buildPerson, jacketOf } from './guests';
 import { MeshBuilder, SURF, rgb } from './meshBuilder';
+import { createSpray } from './spray';
 
 /**
  * A race day as it is seen: the racers on the course, round every gate; those waiting by the
@@ -14,8 +16,8 @@ import { MeshBuilder, SURF, rgb } from './meshBuilder';
  */
 export interface RaceView {
   group: THREE.Group;
-  /** `run`: the run the race is on, as it lies; `hour`: the clock; `dt`: real seconds, for the crowd's hopping */
-  update(race: Race | null, run: { line: ArrayLike<number>; count: number; width: number } | null, hour: number, dt: number): void;
+  /** `run`: the run the race is on, as it lies; `hour`: the clock; `dt`: real seconds, for the crowd's hopping; `eye`: where the picture is taken from */
+  update(race: Race | null, run: { line: ArrayLike<number>; count: number; width: number } | null, hour: number, dt: number, eye: THREE.Vector3): void;
   /** how many are drawn: racers and the crowd */
   stats: { racers: number; crowd: number };
 }
@@ -31,13 +33,17 @@ interface Spot {
 }
 
 const CROWD = 320;
+/** The crowd is drawn rounded within this distance of the eye, m, and beyond it in a few boxes. */
+const FINE = 110;
+/** The snow a racer throws up is seen from within this distance, m. */
+const SPRAYED = 260;
 const S = BUILDING_SCALE;
 const FLAGS = ['#c8402f', '#2f8fbf', '#e8b92e', '#f4f1ea', '#3aa06a'].map(rgb);
 
 export function createRaceView(world: World, personMaterial: THREE.Material, propMaterial: THREE.Material): RaceView {
   const group = new THREE.Group();
-  const make = (pose: 'ski' | 'stand', cap: number) => {
-    const mesh = new THREE.InstancedMesh(buildPerson(pose), personMaterial, cap);
+  const make = (pose: 'ski' | 'stand', cap: number, fine = true) => {
+    const mesh = new THREE.InstancedMesh(buildPerson(pose, fine), personMaterial, cap);
     mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
     mesh.castShadow = true;
     mesh.frustumCulled = false;
@@ -45,29 +51,73 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
     group.add(mesh);
     return mesh;
   };
+  /** (with nobody in it a set of people is not sent to be drawn at all) */
+  const peopled = (mesh: THREE.InstancedMesh, n: number): void => {
+    mesh.count = n;
+    mesh.visible = n > 0 || !tune.unseen;
+  };
   const skiing = make('ski', 16);
   const standing = make('stand', CROWD + 40);
+  const plain = make('stand', CROWD, false);
   let props: THREE.Mesh | null = null;
   let podium: THREE.Mesh | null = null;
   let staged: Race | null = null;
   let spots: Spot[] = [];
   let steps: { x: number; y: number; z: number; face: number }[] = [];
   let time = 0;
+  /** the hour of the last picture: it stands while the game does, and thrown snow with it */
+  let shown = -1;
   const stats = { racers: 0, crowd: 0 };
+
+  const spray = createSpray(world, 700);
+  group.add(spray.mesh);
+  /** where each racer was in the last picture */
+  const were = new Map<string, { x: number; y: number; z: number; owed: number }>();
+  /**
+   * Snow off a racer's edges: a sheet to the outside of every turn, thickest at the gate, and a cloud
+   * ahead of the skis when they are set across the way in the finish. `side`: 1 the snow flies to
+   * the right of the way they go, -1 to the left; `cut`: how hard the edge works, 0..1.
+   */
+  const throwSnow = (who: string, x: number, y: number, z: number, side: number, cut: number, braking: boolean, dt: number, eye: THREE.Vector3): void => {
+    let w = were.get(who);
+    if (!w) were.set(who, (w = { x, y, z, owed: 0 }));
+    const dx = x - w.x;
+    const dz = z - w.z;
+    const far = Math.hypot(dx, dz);
+    const near = (x - eye.x) ** 2 + (y - eye.y) ** 2 + (z - eye.z) ** 2 < SPRAYED * SPRAYED;
+    // (standing, or the clock running far ahead)
+    if (dt > 0 && far > 0.01 && far < 12 && near && cut > 0.05) {
+      const v = Math.min(22, far / dt);
+      const ux = dx / far;
+      const uz = dz / far;
+      w.owed += Math.min(0.1, dt) * (braking ? 230 : 260) * cut * Math.min(1, v / 8);
+      for (; w.owed >= 1; w.owed--) {
+        // (from anywhere along the way since the last picture, or the sheet comes in lumps)
+        const t = Math.random();
+        const out = (braking ? 1.2 : 2.2 + cut * 3.4) * (0.6 + Math.random() * 0.8) * side;
+        const on = v * (braking ? 0.95 : 0.24);
+        spray.throw(x - dx * t - ux * (braking ? -0.7 : 0.8) - uz * side * 0.4, y - (y - w.y) * t + 0.15, z - dz * t - uz * (braking ? -0.7 : 0.8) + ux * side * 0.4, ux * on - uz * out, 1.2 + cut * (braking ? 2.6 : 2.2) * (0.5 + Math.random()), uz * on + ux * out, 0.3 + cut * (braking ? 0.62 : 0.7) * (0.6 + Math.random() * 0.6));
+      }
+    }
+    w.x = x;
+    w.y = y;
+    w.z = z;
+  };
 
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const e = new THREE.Euler();
   const pos = new THREE.Vector3();
   const scl = new THREE.Vector3(PERSON_SCALE, PERSON_SCALE, PERSON_SCALE);
-  const put = (mesh: THREE.InstancedMesh, i: number, x: number, y: number, z: number, heading: number, look: number, pitch = 0, roll = 0): void => {
+  const put = (mesh: THREE.InstancedMesh, i: number, x: number, y: number, z: number, heading: number, look: number, pitch = 0, roll = 0, onFoot = false): void => {
     pos.set(x, y + 0.04, z);
     e.set(pitch, heading, roll, 'YXZ');
     q.setFromEuler(e);
     m.compose(pos, q, scl);
     mesh.setMatrixAt(i, m);
     const c = jacketOf(look);
-    mesh.instanceColor!.setXYZ(i, c[0], c[1], c[2]);
+    // (a red below nought: no skis, see createPersonMaterial)
+    mesh.instanceColor!.setXYZ(i, onFoot ? -c[0] : c[0], c[1], c[2]);
   };
   const clear = (): void => {
     for (const p of [props, podium]) {
@@ -79,8 +129,9 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
     podium = null;
     spots = [];
     steps = [];
-    skiing.count = 0;
-    standing.count = 0;
+    peopled(skiing, 0);
+    peopled(standing, 0);
+    peopled(plain, 0);
     stats.racers = 0;
     stats.crowd = 0;
   };
@@ -113,7 +164,7 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
           const off = c.mid + side * (6.5 + row * 1.1 + rnd() * 0.4);
           if (Math.abs(off) > edge || rnd() < 0.07 + row * 0.05) continue;
           const p = at(s + (rnd() - 0.5) * 0.6, off);
-          round.push({ x: p.x, y: p.y, z: p.z, face: facing(p.x, p.z, c.finish - 14), s: -1, look: Math.floor(rnd() * 11) });
+          round.push({ x: p.x, y: p.y, z: p.z, face: facing(p.x, p.z, c.finish - 14), s: -1, look: Math.floor(rnd() * 997) });
         }
       }
     }
@@ -122,7 +173,7 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
       for (let row = 0; row < rows; row++) {
         if (Math.abs(off) > edge || rnd() < 0.07 + row * 0.05) continue;
         const p = at(c.finish + 23.2 + row * 1.1 + rnd() * 0.4, off + (rnd() - 0.5) * 0.6);
-        round.push({ x: p.x, y: p.y, z: p.z, face: facing(p.x, p.z, c.finish - 14), s: -1, look: Math.floor(rnd() * 11) });
+        round.push({ x: p.x, y: p.y, z: p.z, face: facing(p.x, p.z, c.finish - 14), s: -1, look: Math.floor(rnd() * 997) });
       }
     }
     // along the course: behind the nets beyond the outer poles, in knots of people with gaps between,
@@ -142,7 +193,7 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
         const p = at(q, off);
         // (nobody stands in somebody else)
         if (along.some((o) => (o.x - p.x) ** 2 + (o.z - p.z) ** 2 < 0.55)) continue;
-        along.push({ x: p.x, y: p.y, z: p.z, face: facing(p.x, p.z, q - 12), s: q, look: Math.floor(rnd() * 11) });
+        along.push({ x: p.x, y: p.y, z: p.z, face: facing(p.x, p.z, q - 12), s: q, look: Math.floor(rnd() * 997) });
       }
       s -= long * (0.5 + rnd() * (1.2 + 3 * (1 - low)));
     }
@@ -231,11 +282,13 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
   return {
     group,
     stats,
-    update(race, run, hour, dt) {
+    update(race, run, hour, dt, eye) {
       if (!race || !run || run.count < 4) {
         if (staged) {
           clear();
           staged = null;
+          were.clear();
+          spray.update(1);
         }
         return;
       }
@@ -251,6 +304,7 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
       // ── the racers on the course ──
       let ns = 0;
       let nt = 0;
+      let np = 0;
       const live = race.onCourse(hour);
       const near: number[] = [];
       let finishing = false;
@@ -268,6 +322,8 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
         const p2 = at(s2, off2);
         const heading = Math.atan2(p2.x - p.x, p2.z - p.z) + (r.state === 'braking' ? r.turn * 0.9 : 0);
         const ahead = world.heightAt(p.x + Math.sin(heading) * 1.6, p.z + Math.cos(heading) * 1.6);
+        // (the outside of the turn: away from the side they lean to)
+        throwSnow(`${r.entry.racer.name}:${r.run}`, p.x, p.y, p.z, r.turn >= 0 ? 1 : -1, r.state === 'racing' ? Math.abs(r.turn) ** 1.5 : 1, r.state === 'braking', dt, eye);
         // (leant into the turn: hardest at the gate, upright in the change between two)
         if (ns < 16) put(skiing, ns++, p.x, p.y, p.z, heading, r.entry.racer.look, Math.atan((p.y - ahead) / 1.6) * 0.85, r.state === 'racing' ? -r.turn * 0.52 : -0.35);
       }
@@ -286,7 +342,7 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
       const wait = Math.min(5, race.waiting(hour));
       for (let k = 0; k < wait && nt < 40; k++) {
         const p = at(Math.max(0.5, c.top - 2 - (k % 2) * 1.5), c.mid - 3.4 - Math.floor(k / 2) * 1.4);
-        put(standing, nt++, p.x, p.y, p.z, Math.atan2(p.dx, p.dz) + 0.5, (k * 3 + 1) % 11);
+        put(standing, nt++, p.x, p.y, p.z, Math.atan2(p.dx, p.dz) + 0.5, (k * 83 + 1) % 997);
       }
       // ── in the finish: those who are down ──
       const pod = race.podium;
@@ -309,6 +365,8 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
       if (podium) podium.visible = prizes;
       if (prizes) pod.forEach((en, k) => steps[k] && nt < 40 && put(standing, nt++, steps[k].x, steps[k].y, steps[k].z, steps[k].face, en.racer.look));
       const racers = ns + nt;
+      spray.update(hour === shown ? 0 : dt);
+      shown = hour;
       // ── the crowd ──
       const n = Math.min(spots.length, Math.round(spots.length * race.crowd(hour)));
       for (let k = 0; k < n; k++) {
@@ -318,14 +376,14 @@ export function createRaceView(world: World, personMaterial: THREE.Material, pro
         if (!loud && sp.s < 0) loud = finishing && k % 2 === 0;
         else if (!loud) for (const s of near) if (Math.abs(s - sp.s) < 30) loud = true;
         const hop = loud ? Math.max(0, Math.sin(time * 9 + k * 1.7)) * 0.3 : 0;
-        put(standing, nt++, sp.x, sp.y + hop, sp.z, sp.face, sp.look);
+        const close = (sp.x - eye.x) ** 2 + (sp.y - eye.y) ** 2 + (sp.z - eye.z) ** 2 < FINE * FINE;
+        // (two in three have left their skis below)
+        put(close ? standing : plain, close ? nt++ : np++, sp.x, sp.y + hop, sp.z, sp.face, sp.look, 0, 0, k % 3 > 0);
       }
-      skiing.count = ns;
-      standing.count = nt;
-      skiing.instanceMatrix.needsUpdate = true;
-      skiing.instanceColor!.needsUpdate = true;
-      standing.instanceMatrix.needsUpdate = true;
-      standing.instanceColor!.needsUpdate = true;
+      peopled(skiing, ns);
+      peopled(standing, nt);
+      peopled(plain, np);
+      for (const mesh of [plain, skiing, standing]) sendInstances(mesh);
       stats.racers = racers;
       stats.crowd = n;
     },

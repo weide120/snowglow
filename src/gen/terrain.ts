@@ -1,4 +1,6 @@
 import type { House } from './houses';
+import type { VillageLanes } from './lanes';
+import type { Yards } from './yards';
 import { Simplex2 } from '../core/noise';
 import { clamp, lerp, mulberry32, smoothstep } from '../core/rng';
 import { erode, relaxSlopes } from './erosion';
@@ -61,6 +63,8 @@ export interface World {
   pisteClass: Uint8Array;
   /** per grid cell: 0..1, snow kept on the piste by machines whatever the snow line does. Written by the resort. */
   pisteSnow: Float32Array;
+  /** 0..255: new snow lying over what the snowcats have rolled on a run */
+  pisteSoft: Uint8Array;
   /** per grid cell: 0..255, how far skis have chopped the surface of the run here. Written by the resort. */
   pisteWear: Uint8Array;
   /** per grid cell: 0..254, how thin the snow on the run is here: 0 good cover, 152 at the least a run may open with, 254 none. Written by the resort. */
@@ -79,6 +83,10 @@ export interface World {
   obstacles: { x: number; z: number; r: number }[];
   /** the village's own houses, the church among them (laid out with the forest, in `scatterWorld`) */
   houses: House[];
+  /** the lanes between them (laid out at the same time) */
+  lanes: VillageLanes | null;
+  /** the lamps, fences and garden trees about them */
+  yards: Yards | null;
   heightAt(x: number, z: number): number;
   /** returns slope as tan(angle) */
   slopeAt(x: number, z: number): number;
@@ -741,6 +749,7 @@ export function generateWorld(seed: number, onProgress?: (label: string) => void
   const pisteClass = new Uint8Array(n * n);
   const pisteSnow = new Float32Array(n * n);
   const pisteWear = new Uint8Array(n * n);
+  const pisteSoft = new Uint8Array(n * n);
   const pisteThin = new Uint8Array(n * n);
   const pisteDeep = new Uint8Array(n * n).fill(255);
   const cleared = new Uint8Array(n * n);
@@ -1382,6 +1391,7 @@ export function generateWorld(seed: number, onProgress?: (label: string) => void
     pisteClass,
     pisteSnow,
     pisteWear,
+    pisteSoft,
     pisteThin,
     pisteDeep,
     cleared,
@@ -1390,6 +1400,8 @@ export function generateWorld(seed: number, onProgress?: (label: string) => void
     easy: ease,
     obstacles: [],
     houses: [],
+    lanes: null,
+    yards: null,
     heightAt,
     slopeAt,
     normalAt,

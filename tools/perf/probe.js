@@ -10,10 +10,25 @@
  *   await P.same((on) => { game.tune.farGround = on; }); // and whether the picture is the same, pixel by pixel
  *   P.go();                         // the game's loop back on
  *
- * Times are the graphics card's own (timestamp queries), one per render pass. A pass is charged from
- * the end of the pass before it to its own end: on a tile-based card the start of a pass is stamped
- * early, so ends are what can be trusted. Readings drift with the heat of the machine: compare a
- * saving on and off in turns (`ab`), never one reading with another taken minutes apart.
+ * Times are the graphics card's own (timestamp queries), one per render pass. Frames are sent one
+ * straight after the other and a frame is timed from the end of the frame before it to its own end:
+ * what a frame takes when the card is the limit. A probe that waits for the card after every frame
+ * lets it idle, and the wait is charged to whichever pass comes next (this one did so until
+ * 2026-12-29 and showed edge smoothing as two thirds of a frame; it is an eighth). The card also
+ * overlaps passes: the next frame's shadow map is drawn while this frame's last passes finish. So
+ * the split by pass is a guide, and the number to trust is the whole frame, compared between two
+ * states taken in turns (`ab`, `turns`): readings drift with the heat of the machine and with
+ * anything else that uses the card, so never compare with a reading taken minutes apart.
+ *
+ *   await P.turns([{ name: 'as it is', set() {} }, { name: 'without', set() { ... } }]);   // several states in turns
+ *   await P.flat();                 // ms a frame sent as fast as they can be, no timers at all
+ *   await P.bytes();                // bytes of buffers sent to the card a frame
+ *   P.part(game.forest.group, false);   // a part of the scene taken out (true: put back)
+ *   const p = await P.second({ ao: false });   // the frame through a pipeline built otherwise
+ *
+ * Two savings are read when the after-effects are built (`leanStore`, `depthCopy`): to compare them,
+ * set `game.tune.depthCopy = false`, build a second pipeline, set it back, build another, and take the
+ * two in turns with `use()`. tools/perf/frame.js is a steps file for the driver: what a frame costs.
  */
 export default function probe(g = window.game) {
   if (window.__probe) return window.__probe;
@@ -54,14 +69,14 @@ export default function probe(g = window.game) {
   };
 
   const size = new T.Vector2();
-  /** One frame of the game into a picture of its own (never shown), timed. */
-  P.frame = async (timed = true) => {
+  const idle = () => (b.device ? b.device.queue.onSubmittedWorkDone() : wait(30));
+  /** One frame of the game into a picture of its own (never shown); returns the script's time for it. */
+  const one = (log = null) => {
     r.getDrawingBufferSize(size);
     if (!P.rt || P.rt.width !== size.x || P.rt.height !== size.y) {
       if (P.rt) P.rt.dispose();
       P.rt = new T.RenderTarget(size.x, size.y, { depthBuffer: false });
     }
-    const log = timed ? [] : null;
     const t0 = performance.now();
     anim.updateFrame();
     r.setRenderTarget(P.rt);
@@ -72,74 +87,170 @@ export default function probe(g = window.game) {
       P.log = null;
       r.setRenderTarget(null);
     }
-    const cpu = performance.now() - t0;
-    const calls = r.info.render.drawCalls;
-    const tris = r.info.render.triangles;
-    if (!log) return { cpu, passes: [] };
-    b.resolveTimestamps();
-    await Promise.all(log.map((e) => e.done));
-    const ok = log.filter((e) => e.end !== null).sort((p, q) => p.end - q.end);
-    let prev = ok.length ? Math.min(...ok.map((e) => e.start)) : 0;
-    const first = prev;
-    for (const e of ok) {
-      e.ms = e.end - prev;
-      prev = e.end;
-    }
-    return { cpu, gpu: ok.length ? prev - first : 0, passes: ok, calls, tris };
+    return performance.now() - t0;
   };
+  P.one = one;
+  /** (kept for older steps) one frame, untimed */
+  P.frame = async () => ({ cpu: one(null), passes: [] });
 
-  const shadowSize = () => g.env.key.shadow.mapSize.x;
   const kind = (e) => {
     if (/ output$/.test(e.label) || (e.samples > 1 && e.w > 0)) return 'scene';
-    if (e.w === e.h && e.w === shadowSize() && e.samples <= 1) return 'shadow';
+    if (e.w === e.h && e.w >= 2048 && e.samples <= 1) return 'shadow';
     if (e.w === 1024 && e.h === 1024) return 'ridges';
     return 'post';
   };
-  /** Medians over `n` frames after `warm` frames: the frame on the card, split into its parts, and the processor's share. */
-  P.run = async (n = 12, warm = 4) => {
-    const rows = [];
-    for (let i = 0; i < n + warm; i++) {
-      const f = await P.frame(true);
-      if (i < warm) continue;
-      const sum = { shadow: 0, scene: 0, post: 0, ridges: 0 };
-      for (const e of f.passes) sum[kind(e)] += e.ms;
-      rows.push({ cpu: f.cpu, gpu: f.gpu, ...sum, calls: f.calls, tris: f.tris });
+  /**
+   * `frames` frames one straight after the other, after `lead` untimed ones. A row for each but the
+   * first: the frame from the end of the one before to its own end, split by pass in the same way.
+   */
+  P.batch = async (frames = 7, lead = 3) => {
+    for (let i = 0; i < lead; i++) one(null);
+    const logs = [];
+    const cpus = [];
+    for (let i = 0; i < frames; i++) {
+      const log = [];
+      cpus.push(one(log));
+      logs.push(log);
     }
+    const calls = r.info.render.drawCalls;
+    const tris = r.info.render.triangles;
+    b.resolveTimestamps();
+    await Promise.all(logs.flat().map((e) => e.done));
+    const rows = [];
+    let prev = null;
+    for (let k = 0; k < logs.length; k++) {
+      const ok = logs[k].filter((e) => e.end !== null).sort((p, q) => p.end - q.end);
+      if (!ok.length) {
+        prev = null;
+        continue;
+      }
+      const last = ok[ok.length - 1].end;
+      if (prev !== null) {
+        const row = { gpu: last - prev, cpu: cpus[k], shadow: 0, scene: 0, post: 0, ridges: 0, calls, tris, passes: ok };
+        let at = prev;
+        for (const e of ok) {
+          e.ms = e.end - at;
+          row[kind(e)] += e.ms;
+          at = e.end;
+        }
+        rows.push(row);
+      }
+      prev = last;
+    }
+    return rows;
+  };
+  const KEYS = ['gpu', 'scene', 'shadow', 'post', 'cpu', 'calls', 'tris'];
+  const sum = (rows) => {
     const out = {};
-    for (const k of ['cpu', 'gpu', 'shadow', 'scene', 'post', 'ridges', 'calls', 'tris']) out[k] = +med(rows.map((x) => x[k])).toFixed(k === 'calls' || k === 'tris' ? 0 : 2);
+    for (const k of [...KEYS, 'ridges']) out[k] = +med(rows.map((x) => x[k])).toFixed(k === 'calls' || k === 'tris' ? 0 : 2);
+    out.least = rows.length ? +Math.min(...rows.map((x) => x.gpu)).toFixed(2) : 0;
     return out;
   };
-  /** Every pass of a frame, medians. */
-  P.passes = async (n = 10, warm = 4) => {
-    const frames = [];
-    for (let i = 0; i < n + warm; i++) {
-      const f = await P.frame(true);
-      if (i >= warm) frames.push(f.passes);
-    }
-    const len = Math.min(...frames.map((f) => f.length));
+  /** Medians over about `n` frames sent back to back: the frame on the card, split into its parts, and the script's share. */
+  P.run = async (n = 12) => {
+    const rows = [];
+    while (rows.length < n) rows.push(...(await P.batch(7)));
+    return sum(rows);
+  };
+  /** Every pass of a frame, medians (see the note above on how far the split can be trusted). */
+  P.passes = async (n = 10) => {
+    const rows = await P.batch(n + 1);
+    const len = Math.min(...rows.map((x) => x.passes.length));
     const lines = [];
-    for (let j = 0; j < len; j++) lines.push(`${frames[0][j].label}: ${med(frames.map((f) => f[j].ms)).toFixed(2)}`);
+    for (let j = 0; j < len; j++) lines.push(`${rows[0].passes[j].label}: ${med(rows.map((x) => x.passes[j].ms)).toFixed(2)}`);
     return lines.join('\n');
   };
   /**
-   * The same view with something on and off, turn about, so that the heat of the machine falls on
-   * both alike. `set(true)` switches it on. Returns the medians of each and what is saved.
+   * Several states of one view in turns, so that drift falls on all alike. Each is `{ name, set() }`;
+   * the first is the usual one and is put back at the end. Returns a line of medians for each.
    */
-  P.ab = async (set, rounds = 4, n = 8, settle = 3) => {
-    const on = [];
-    const off = [];
+  P.turns = async (list, rounds = 3, settle = 5, frames = 7) => {
+    const acc = list.map(() => []);
     for (let k = 0; k < rounds; k++) {
-      for (const state of k % 2 ? [false, true] : [true, false]) {
-        set(state);
-        for (let i = 0; i < settle; i++) await P.frame(false);
-        (state ? on : off).push(await P.run(n, 2));
+      const order = list.map((_, i) => i);
+      if (k % 2) order.reverse();
+      for (const i of order) {
+        list[i].set();
+        for (let s = 0; s < settle; s++) one(null);
+        await idle();
+        acc[i].push(...(await P.batch(frames)));
       }
     }
-    set(true);
-    const pick = (list, key) => +med(list.map((x) => x[key])).toFixed(2);
-    const keys = ['gpu', 'scene', 'shadow', 'post', 'cpu', 'calls', 'tris'];
-    const line = (list) => keys.map((k) => `${k} ${pick(list, k)}`).join(' | ');
-    return `on:  ${line(on)}\noff: ${line(off)}\nsaved: ${keys.map((k) => `${k} ${(pick(off, k) - pick(on, k)).toFixed(k === 'calls' || k === 'tris' ? 0 : 2)}`).join(' | ')}`;
+    list[0].set();
+    for (let s = 0; s < settle; s++) one(null);
+    await idle();
+    return list.map((c, i) => ({ name: c.name, ...sum(acc[i]) }));
+  };
+  const line = (o) => KEYS.map((k) => `${k} ${o[k]}`).join(' | ');
+  P.show = (rows) => rows.map((o) => `${o.name}: ${line(o)} | least ${o.least}`).join('\n');
+  /** The same view with a saving on and off, in turns. `set(true)` switches it on. */
+  P.ab = async (set, rounds = 3, _n = 8, settle = 5) => {
+    const [on, off] = await P.turns([{ name: 'on', set: () => set(true) }, { name: 'off', set: () => set(false) }], rounds, settle);
+    return `on:  ${line(on)}\noff: ${line(off)}\nsaved: ${KEYS.map((k) => `${k} ${(off[k] - on[k]).toFixed(k === 'calls' || k === 'tris' ? 0 : 2)}`).join(' | ')}`;
+  };
+  /** Milliseconds a frame when they are sent as fast as the page can send them, with no timer at all. */
+  P.flat = async (n = 16) => {
+    for (let i = 0; i < 3; i++) one(null);
+    await idle();
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) one(null);
+    await idle();
+    return +((performance.now() - t0) / n).toFixed(2);
+  };
+  /** Bytes of buffers sent to the card a frame (vertex and instance data, uniforms), over `n` frames. */
+  P.bytes = async (n = 20) => {
+    const q = b.device.queue;
+    const w0 = q.writeBuffer;
+    let total = 0;
+    q.writeBuffer = function (buffer, at, data, from, length) {
+      const each = data.BYTES_PER_ELEMENT ?? 1;
+      total += length !== undefined ? length * each : data.byteLength - (from ?? 0) * each;
+      return w0.apply(this, arguments);
+    };
+    try {
+      for (let i = 0; i < n; i++) one(null);
+    } finally {
+      q.writeBuffer = w0;
+    }
+    await idle();
+    return Math.round(total / n);
+  };
+  /** A part of the scene taken out and put back (the game's own loop writes `visible` on some of them). */
+  P.part = (c, on) => {
+    const ch = g.scene.children;
+    if (on) {
+      if (c.parent !== g.scene) {
+        ch.splice(Math.min(c.__at ?? ch.length, ch.length), 0, c);
+        c.parent = g.scene;
+      }
+    } else {
+      const at = ch.indexOf(c);
+      if (at >= 0) {
+        c.__at = at;
+        ch.splice(at, 1);
+        c.parent = null;
+      }
+    }
+  };
+  /**
+   * The frame through a second pipeline, built with other options (`{ ao, bloom, shafts, tone }`) or
+   * without edge smoothing (`samples: 0`). Returns `{ use(), back() }`: `use()` draws through it,
+   * `back()` through the game's own. (The sample count of a pipeline cannot be changed once it has
+   * drawn: its after-effects are bound to the depth's kind.)
+   */
+  P.second = async (o = {}) => {
+    const { createPipeline } = await import('/src/render/post.ts');
+    const own = g.post.render;
+    const samples = o.samples ?? r._samples;
+    const was = r._samples;
+    r._samples = samples;
+    const alt = createPipeline(r, g.scene, g.camera, { tone: 'agx', bloom: true, ao: true, shafts: 32, ...o });
+    g.post.render = alt.render;
+    for (let i = 0; i < 12; i++) one(null);
+    r._samples = was;
+    g.post.render = own;
+    await idle();
+    return { use: () => { r._samples = samples; g.post.render = alt.render; }, back: () => { r._samples = was; g.post.render = own; } };
   };
 
   // ---- the picture itself -------------------------------------------------------------------

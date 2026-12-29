@@ -9,11 +9,12 @@ The game is free, and so is its code (see [Licence](#licence)).
 ## What is in it
 
 - **Mountains.** Generated mountains of several shapes, each with a number you can come back to, and eight real places on measured ground: Kanin with Sella Nevea, Colfosco, the Sella Ronda, Jackson Hole, Alta with Snowbird, Telluride, Niseko and Hakuba Happo-One. The game opens on a list of them with a small map of each; after that it opens on your resort, and "Choose from the maps" in the ··· menu brings the list back.
-- **Runs and lifts.** Runs follow the ground and are graded by how steep they really are. Drag lifts, chairlifts of several sizes, gondolas and larger ropeways, with mid stations, bubbles, heating and upgrades.
+- **Runs and lifts.** Runs follow the ground and are graded by how steep they really are. Drag lifts, chairlifts of several sizes, gondolas and larger ropeways, with mid stations, bubbles, heating and upgrades. Cross-country tracks on the gentle ground, set while the snow lies.
 - **Weather, and a year that runs through.** Snow falls more up high, melts, is groomed, and is made by cannons where you lay them. Wind closes lifts, big snowfalls bring avalanches, and summer brings walkers, bikes and open huts.
-- **People.** Skiers, walkers and bikers choose where to go, queue, eat, grumble and come back, or do not.
+- **People.** Skiers, snowboarders, cross-country skiers, walkers and bikers choose where to go, queue, eat, grumble and come back, or do not. They leave their tracks in the snow until new snow or a snowcat takes them. What a house says about its visitors is what happened: they are counted at its door.
 - **Money.** Tickets and passes, huts and lodging, staff, loans, insurance and sponsors, with accounts by the year.
-- **A village** with trades of its own and, if you call it, a council that has a say.
+- **A village** with trades of its own, a valley road where cars come up in the morning, stop for people and park, and, if you call it, a council that has a say.
+- **Animals.** Chamois on the heights, cows on the summer pastures, an eagle overhead. A herd runs from a skier who comes too near.
 - **Light.** Sunrise, the evening glow on the peaks, night skiing under lamps.
 - **Sound and music**, made in the browser as you play.
 

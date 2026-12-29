@@ -5,6 +5,7 @@
 // The steps file is cut at lines beginning with "//// "; the words after it name the step, and
 // "shot=<name>" saves the window as <outDir>/<name>.png after the step has run. Each step is the body
 // of an async function, is run in the page (the game is `window.game`) and returns what should be printed.
+// With "in=frame" in its name a step runs in the page's first inner frame instead.
 // The window is 1470 by 835 at two device pixels to one (another size with DRIVE_SIZE=700x900); it keeps its own profile in <outDir>/profile,
 // so nothing of a played game is touched. tools/perf/all.js is a steps file: every saving on against off.
 const { app, BrowserWindow } = require('electron');
@@ -44,7 +45,10 @@ app.whenReady().then(async () => {
       const t0 = Date.now();
       let out;
       try {
-        out = await win.webContents.executeJavaScript('(async () => {' + s.body.join('\n') + '\n})()', true);
+        // ("in=frame" in a step's name runs it in the page's first inner frame: a game embedded in another page)
+        const where = /\bin=frame\b/.test(s.name) ? win.webContents.mainFrame.frames[0] : win.webContents;
+        if (!where) throw new Error('the page has no inner frame');
+        out = await where.executeJavaScript('(async () => {' + s.body.join('\n') + '\n})()', true);
       } catch (err) {
         out = 'THREW ' + String(err && err.message ? err.message : err).slice(0, 600);
       }

@@ -1,36 +1,6 @@
 import * as THREE from 'three/webgpu';
-import {
-  Fn,
-  abs,
-  cameraPosition,
-  clamp,
-  cross,
-  dFdx,
-  dFdy,
-  dot,
-  floor,
-  fwidth,
-  positionView,
-  sign,
-  color,
-  max,
-  sin,
-  float,
-  fract,
-  length,
-  mix,
-  normalFlat,
-  normalViewGeometry,
-  normalWorldGeometry,
-  normalize,
-  positionWorld,
-  smoothstep,
-  sqrt,
-  step,
-  texture,
-  vec2,
-  vec3,
-} from 'three/tsl';
+import { abs, cameraPosition, clamp, color, cross, dFdx, dFdy, dot, float, floor, Fn, fract, fwidth, length, max, mix, normalFlat, normalize, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, sign, sin, smoothstep, sqrt, step, texture, vec2, vec3 } from 'three/tsl';
+import { villageLight } from './villageLight';
 import { RING_MASK, RING_WIDTH, Scatter } from '../gen/scatter';
 import { OUTER_CELL, World } from '../gen/terrain';
 import { BARE_CM, GRADE_LIMITS, PISTE_SNOW, PISTE_SNOW_AT, Rect, SLOPE_BASE, SNOW_MIN } from '../sim/resort';
@@ -169,7 +139,8 @@ function buildTextures(world: World, scatter: Scatter): { textures: TerrainTextu
       for (let i = rect.i0; i <= rect.i1; i++) {
         const k = j * n + i;
         cd[k * 4] = world.pisteWear[k];
-        cd[k * 4 + 1] = world.pisteThin[k];
+        // (from the middle up how thin the snow is, from the middle down how much of it is new: the two never go together)
+        cd[k * 4 + 1] = world.pisteThin[k] > 25 ? 128 + (world.pisteThin[k] >> 1) : 128 - (world.pisteSoft[k] >> 1);
         // the snow on the run here, and whether there is a figure at all: kept so that the blend
         // between a cell with a figure and one without gives the figure, not half of it
         const deep = world.pisteDeep[k];
@@ -573,7 +544,10 @@ function buildMaterial(world: World, tex: TerrainTextures, kind: { detail: boole
   const cover: N = pisteS.r.mul(inside);
   // what skis and thaw have made of the snow on the runs
   const wear: N = coverS.r.mul(cover);
-  const thin: N = coverS.g.mul(cover);
+  const thinSoft: N = coverS.g.mul(255).sub(128).div(127);
+  const thin: N = thinSoft.max(0).mul(cover);
+  // what is left of the snowcats' work: new snow lies over it
+  const rolled: N = cover.mul(float(1).sub(thinSoft.negate().clamp(0, 1)));
   const camDist: N = length(P.sub(cameraPosition));
   // first the corduroy is cut up by tracks and pushed-up heaps, then bumps grow out of it
   const cut: N = smoothstep(0.08, 0.5, wear);
@@ -630,6 +604,12 @@ function buildMaterial(world: World, tex: TerrainTextures, kind: { detail: boole
     .mul(smoothstep(0.34, 0.52, nLow.r.mul(0.75).add(nMid.g.mul(0.25))))
     .mul(beyond);
 
+  // the village's lanes: trodden, with a ragged edge; none where a run lies over them or something is built
+  const village = villageLight(world);
+  const villageS: N = texture(village.tex, P.xz.sub(vec2(village.x0, village.z0)).div(village.span));
+  const laneRaw: N = villageS.g.mul(inside).mul(float(1).sub(cover));
+  const lane: N = smoothstep(0.34, 0.62, laneRaw.add(nFine.g.sub(0.5).mul(0.42)));
+
   mat.colorNode = Fn(() => {
     // summer ground
     // meadow: broad drifts of yellow-green over deeper green, with fine mottling
@@ -646,7 +626,9 @@ function buildMaterial(world: World, tex: TerrainTextures, kind: { detail: boole
     const bareRun = mix(mix(color('#8f8458'), color('#7d7149'), nFine.b), mix(color('#a8cf5e'), color('#8fbf4b'), nFine.b), U.season);
     ground.assign(mix(ground, bareRun, cover.mul(0.55)));
     // village ground: worn paths through the grass
-    ground.assign(mix(ground, mix(color('#b3a27f'), color('#9a8d6c'), nFine.b), pad.mul(smoothstep(0.42, 0.6, nMid.b.add(nFine.g.mul(0.3)))).mul(0.8)));
+    ground.assign(mix(ground, mix(color('#b3a27f'), color('#9a8d6c'), nFine.b), pad.mul(smoothstep(0.42, 0.6, nMid.b.add(nFine.g.mul(0.3)))).mul(0.8).mul(0.45)));
+    // its lanes: gravel (the square is paved, see villageYard.ts)
+    ground.assign(mix(ground, mix(color('#c9b893'), color('#ad9b77'), nFine.b), lane.mul(0.92)));
     // the lake's shore: a strip of pebbles at the water's edge, darker where it is wet, and the bed under the water
     const lake = lakeMap(world);
     const byLake = smoothstep(0.05, 0.55, texture(lake.tex, P.xz.sub(vec2(lake.x0, lake.z0)).div(vec2(lake.sx, lake.sz))).g);
@@ -662,14 +644,17 @@ function buildMaterial(world: World, tex: TerrainTextures, kind: { detail: boole
     // snow: clean on groomed runs, faintly blue in hollows, grey where trodden
     const snowCol: N = mix(color('#e9f0f9'), color('#f7fafd'), nMid.b).toVar();
     snowCol.assign(mix(snowCol, color('#fbfdff'), cover.mul(0.8)));
-    snowCol.assign(mix(snowCol, color('#dfe5ee'), pad.mul(0.6)));
+    snowCol.assign(mix(snowCol, color('#e6ebf3'), pad.mul(0.5)));
+    // the lanes: pressed grey by boots and sledges, with grit strewn in the middle, and a brighter edge where it is shovelled aside
+    const grit = mix(color('#cdd3da'), color('#b3ada1'), smoothstep(0.4, 0.75, nFine.b).mul(0.6));
+    snowCol.assign(mix(snowCol, grit, lane.mul(0.86)));
     // under the trees the snow sits in shade: fakes forest shadow where the shadow map is too coarse
     snowCol.assign(mix(snowCol, color('#7f93b4'), forestIn.mul(0.82)));
     // corduroy: the groomer's fine ridges along each run, only resolvable up close
     if (detail) {
       const near = float(1).sub(smoothstep(40, 130, length(P.sub(cameraPosition))));
       const ridge = smoothstep(-0.3, 0.3, sin(pisteS.g.mul(15.7)));
-      snowCol.mulAssign(float(1).sub(cover.mul(near).mul(ridge).mul(0.085).mul(float(1).sub(cut))));
+      snowCol.mulAssign(float(1).sub(rolled.mul(near).mul(ridge).mul(0.085).mul(float(1).sub(cut))));
     }
     // a worn run is duller from afar and, close to, grey-blue in the troughs between its bumps
     snowCol.mulAssign(float(1).sub(wear.mul(0.03)));
@@ -693,7 +678,7 @@ function buildMaterial(world: World, tex: TerrainTextures, kind: { detail: boole
       const fade = float(1).sub(smoothstep(25, 160, length(P.sub(cameraPosition))));
       const glint = smoothstep(0.972, 1.0, g1).add(smoothstep(0.985, 1.0, g2)).mul(fade).mul(snow);
       // hollows between the ripples read slightly darker and bluer even where no sun reaches
-      const hollow = float(0.056).sub(snowRelief).mul(6.5).clamp(0, 1).mul(reliefNear).mul(snow).mul(float(1).sub(cover));
+      const hollow = float(0.056).sub(snowRelief).mul(6.5).clamp(0, 1).mul(reliefNear).mul(snow).mul(float(1).sub(rolled));
       base.assign(mix(base, base.mul(vec3(0.9, 0.94, 1.0)), hollow.mul(0.55)));
       lit = base.mul(glint.mul(1.1).add(1)).toVar();
     }
@@ -814,13 +799,10 @@ function buildMaterial(world: World, tex: TerrainTextures, kind: { detail: boole
     return lit;
   })();
 
-  // warm pool of lamplight around the village after dusk
+  // the village's lamplight after dusk: before its doors and below its windows
   if (glow) mat.emissiveNode = Fn(() => {
-    // (where the houses are: on the mountain, if that is where the village stands)
-    const lit0 = world.hamlet ? { x: world.hamlet.x, z: world.hamlet.z, r: 190 } : { x: world.village.x - world.uphill.x * 30, z: world.village.z - world.uphill.z * 30, r: 270 };
-    const d = length(P.xz.sub(vec2(lit0.x, lit0.z)));
-    const pool = float(1).sub(smoothstep(10, lit0.r, d));
-    const lamp: N = vec3(1.0, 0.6, 0.27).mul(pool.mul(pool)).mul(U.lamps).mul(0.065).mul(nFine.b.mul(0.3).add(0.85));
+    const pool: N = villageS.r;
+    const lamp: N = vec3(1.0, 0.6, 0.27).mul(pool).mul(U.lamps).mul(0.17).mul(mix(float(0.4), float(1), snow)).mul(nFine.b.mul(0.3).add(0.85));
     // the snowcats' headlights: a pool thrown ahead of each machine, widening as it goes
     const beams: N = float(0).toVar();
     for (const cat of U.cats) {
@@ -852,7 +834,10 @@ function buildMaterial(world: World, tex: TerrainTextures, kind: { detail: boole
     const loose = ripples.mul(0.062).add(lumps.mul(0.045)).add(grain.mul(0.006));
     const groomed = sin(pisteS.g.mul(15.7)).mul(0.011).mul(float(1).sub(cut)).add(grain.mul(0.004)).add(lumps.sub(0.5).mul(0.07).mul(cut));
     const bumps = smoothstep(0.1, 0.95, mogul).mul(0.4).mul(chop).mul(mogulNear);
-    return mix(loose, groomed, cover).mul(reliefNear).add(bumps).mul(snow);
+    // a lane lies a little lower than the snow either side of it, and what is thrown up lines it
+    const beside = max(float(1).sub(abs(laneRaw.sub(0.27)).mul(3.8)), 0);
+    const trod = beside.mul(lumps.mul(0.1).add(0.1)).sub(lane.mul(0.06)).mul(mogulNear);
+    return mix(loose, groomed, rolled).mul(reliefNear).mul(float(1).sub(lane.mul(0.4))).add(bumps).add(trod).mul(snow);
   })();
 
   // Faceted rock, smooth snow with relief up close.

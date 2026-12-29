@@ -52,7 +52,18 @@ const TONE: Record<string, THREE.ToneMapping> = {
 export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, o: PipelineOptions): Pipeline {
   const pipeline = new THREE.RenderPipeline(renderer);
   const scenePass = pass(scene, camera);
+  // (only the merged picture is read afterwards. Decided here, once: the samples' texture is then made as one
+  // that is never kept, and the renderer cannot change its mind about such a texture later)
+  (scenePass as N).renderTarget.storeMultisampledColorBuffer = !tune.leanStore;
   let hdr: N;
+  // The scene's depth has four samples a point where its edges are smoothed, and the after-effects read the
+  // first of them some hundred times a point between them. They read a copy of that first sample instead,
+  // taken once a frame: the same numbers from a quarter of the memory. (Decided here, once, like the above.)
+  const depthMs: N = scenePass.getTextureNode('depth');
+  const copied = tune.depthCopy && o.ao && renderer.samples > 0 && (renderer.backend as N).isWebGPUBackend === true;
+  const depthOne: N = copied
+    ? rtt(vec4(depthMs.sample(screenUV).r, 0, 0, 1), null as N, null as N, { type: THREE.FloatType, format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, generateMipmaps: false } as N)
+    : depthMs;
   const uAoNear = uniform(1);
   const uAoFar = uniform(60000);
 
@@ -60,7 +71,7 @@ export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scen
     // Ambient occlusion at half resolution, with normals rebuilt from depth so the scene needs
     // no second render target. A small depth-aware blur hides the sampling pattern.
     const color: N = scenePass.getTextureNode('output');
-    const depth: N = scenePass.getTextureNode('depth');
+    const depth: N = depthOne;
     const aoPass: N = (ao as N)(depth, null, camera);
     aoPass.resolutionScale = 0.5;
     aoPass.radius.value = 7;
@@ -102,7 +113,7 @@ export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scen
   /** the march toward the sun, as a picture worked out each frame it is needed */
   let raysPass: N = null;
   if (o.shafts > 0) {
-    const depthTex: N = scenePass.getTextureNode('depth');
+    const depthTex: N = depthOne;
     const rays: N = Fn(() => {
       const delta: N = uSunUV.sub(screenUV).div(o.shafts);
       const pos: N = screenUV.add(delta.mul(interleavedGradientNoise(screenCoordinate))).toVar();

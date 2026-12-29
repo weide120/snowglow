@@ -5,7 +5,7 @@ import { Economy } from '../sim/economy';
 import { GROOMER_AREA } from '../sim/economy';
 import { GROOM_MARKS, groomDue } from '../sim/grooming';
 import { PACES, onSnow } from '../sim/liftTypes';
-import { BUILDING_TYPES, Building, CANNON_TARGET, GUNS_TO, Lift, LiftMode, OPEN_AT, PATH_CLEAR, PLANS_MOST, RUN_STEP, Resort, Run, SKI_UNTIL, SNOW_MIN, WALK_ACROSS } from '../sim/resort';
+import { BUILDING_TYPES, Building, CANNON_TARGET, DEPOT_AT, GUNS_TO, Lift, LiftMode, OPEN_AT, PATH_CLEAR, TRACK_SNOW, PLANS_MOST, RUN_STEP, Resort, Run, SKI_UNTIL, SNOW_MIN, WALK_ACROSS } from '../sim/resort';
 import { goneSince, ropedWord, snowNow } from '../sim/runwords';
 import { HudPanel, Tone } from './hud';
 import { folds, mmss, setHtml } from './panels';
@@ -45,7 +45,7 @@ export function runState(r: Run, resort: Resort, held = ''): State {
     if (r.shutLength >= r.length * 0.85) return { key: 'stop', short: `roped off · bare ${sn.at || 'in part'}`, text: `roped off from top to bottom: too little snow on ${sn.where || 'part of it'}, and nothing joins it past that${sn.share > 0.05 ? `, so the ${pct(sn.share)} of it with snow cannot be reached` : ''}`, tone: 'bad' };
     if (r.shutLength > 0) return { key: 'need', short: `${metres(r.shutLength)} roped off`, text: `skied in part · ${ropedWord(r)} roped off: too little snow on ${sn.where || 'it'}`, tone: 'warn' };
     // (snow that has gone since the ropes were last looked at: people are still sent down it)
-    if (goneSince(r) > 0) return { key: 'need', short: `snow gone ${sn.at}`, text: `a ski run · ${pct(sn.share)} of it has the snow now: too little on ${sn.where}. The rope goes up at seven tomorrow`, tone: 'warn' };
+    if (goneSince(r) > 0) return { key: 'need', short: `snow gone ${sn.at}`, text: `a ski run · ${pct(sn.share)} of it has the snow now: too little on ${sn.where}. It is closed at the next full hour`, tone: 'warn' };
     const walked = r.walked > 0 ? ` · ${metres(r.walked)} walked` : '';
     if (r.rule === 'ski') return { key: r.walked > r.length * 0.3 ? 'need' : 'on', short: `skied${walked}`, text: `a ski run, kept open by you${today ? ' for today' : ''}${r.walked > 0 ? ` · ${metres(r.walked)} bare and walked with the skis carried` : ''}`, tone: r.walked > r.length * 0.3 ? 'warn' : '' };
     return { key: 'on', short: `skied${walked}${r.making ? ' · making snow' : ''}`, text: `a ski run · ${sn.share >= 0.999 ? 'all' : pct(sn.share)} of it has the snow to ski${walked}`, tone: '' };
@@ -55,6 +55,8 @@ export function runState(r: Run, resort: Resort, held = ''): State {
     const rolled = r.white >= PATH_CLEAR;
     return { key: 'path', short: rolled ? `${what} · track rolled` : what, text: rolled ? `${what} · a track rolled in the snow` : r.rule === 'path' ? `${what}, by your word` : `${what} · the snow has gone`, tone: '' };
   }
+  if (r.use === 'track') return { key: 'on', short: 'tracks set', text: 'a cross-country track · tracks set this morning', tone: '' };
+  if (r.trail && r.track) return { key: 'rule', short: `waits · ${pct(r.trackReady ?? 0)} has ${TRACK_SNOW} cm`, text: `too little snow for tracks · ${pct(r.trackReady ?? 0)} of it has the ${TRACK_SNOW} cm they are set at`, tone: '' };
   if (r.trail) return { key: 'rule', short: 'under snow', text: `under the snow · ${pct(r.white)} of it white; it opens when it is clear`, tone: '' };
   if (r.summerUse === 'rest' && r.white < PATH_CLEAR) return { key: 'rule', short: 'rested', text: 'rested: cows graze it', tone: '' };
   const ready = r.ready ?? r.cover;
@@ -148,7 +150,7 @@ const seg = (kind: string, value: string, options: [string, string][]): string =
 
 const HOW = `
   <p><b>By rule</b> is how everything starts, and it is meant to be left alone: each morning at seven the rules look at the mountain and set every run, trail, lift and house for the day. A change you make here counts at once.</p>
-  <p><b>A run</b> opens as a ski run on the morning all of it, edge to edge, has the snow you ask for, so nobody skis on grass. A stretch that loses its snow later is roped off, and the run stays a ski run until less than ${pct(SKI_UNTIL)} of it has ${SNOW_MIN} cm. When the snow has gone it is a path. <b>Open</b>: a ski run whatever lies on it, and the bare part is walked with the skis carried. <b>Path</b>: nobody skis it; under snow a track is rolled for walkers.</p>
+  <p><b>A run</b> opens as a ski run on the morning all of it, edge to edge, has the snow you ask for, so nobody skis on grass. A stretch that loses its snow later is roped off within the hour while the lifts run (whoever is above it still comes down), and the run stays a ski run until less than ${pct(SKI_UNTIL)} of it has ${SNOW_MIN} cm. When the snow has gone it is a path. <b>Open</b>: a ski run whatever lies on it, and the bare part is walked with the skis carried. <b>Path</b>: nobody skis it; under snow a track is rolled for walkers.</p>
   <p><b>A lift</b> by rule stops for wind over its limit, and stands by at no cost on a day when nothing that is open leads to it or away from it. <b>Open</b>: it runs whatever the wind and whoever comes.</p>
   <p><b>A house</b> by rule opens in its season: a beach, a rope course and a via ferrata when the snow has gone from where they stand, a snow garden when snow lies on it, a rink when it freezes. Out of season nobody is paid to mind it.</p>
   <p><b>For today only</b>: tick it in a switch’s menu and the switch goes back by itself at seven tomorrow. <b>Plans</b> keep every switch as it stands under a name; one click puts them all back.</p>`;
@@ -543,7 +545,7 @@ export function openingPanel(
           const k = (rule.closest('[data-rule]') as HTMLElement).dataset.rule!;
           const v = rule.dataset.v!;
           if (k === 'season') session.snowmaking = v as Snowmaking;
-          else if (k === 'openAt' || k === 'walkAcross' || k === 'gunsTo') resort.setRules({ [k]: Number(v) });
+          else if (k === 'openAt' || k === 'walkAcross' || k === 'gunsTo' || k === 'depot') resort.setRules({ [k]: Number(v) });
           else resort.setRules({ [k]: v });
           update();
           return;
@@ -743,6 +745,9 @@ export function openingPanel(
             ruleRow('walkAcross', 'A short bare stretch', String(rules.walkAcross), WALK_ACROSS.map((m) => [String(m), m ? `Walk ${m} m` : 'Roped off']), 'Roped off: no run opens until all of it is white. Walked: a short bare place does not keep it shut; skis are carried across.') +
             ruleRow('season', 'Cannons run', session.snowmaking, SNOWMAKING.map((v) => [v, SEASON_SHORT[v]]), `On nights colder than −2°, on runs not set to Path${session.makingSeason ? '' : ': not at this time of year'}.`) +
             ruleRow('gunsTo', 'Cannons stop at', String(rules.gunsTo), GUNS_TO.map((v) => [String(v), v ? `${v} cm` : 'Full base']), `Full base: they lay ${CANNON_TARGET} cm of their own whatever falls. A depth: they stop once that much lies where they stand, and start again when it thins.`) +
+            (resort.buildings.some((b) => b.kind === 'depot' && !b.owner)
+              ? ruleRow('depot', 'Snow depot spreads', String(rules.depot), DEPOT_AT.map((n) => [String(n), n > 0 ? `${n} frost${n === 1 ? '' : 's'}` : n === 0 ? 'Winter' : 'By hand']), 'Frosts: the heap is spread on the runs round it after so many freezing mornings there, from the end of summer on (and on the first morning of winter if they have not come). Winter: on that morning. By hand: only when you press the button on the depot.')
+              : '') +
             ruleRow('lightDays', 'Floodlights', rules.lightDays, [['all', 'Every evening'], ['busy', 'Busy days']], 'Busy days: lit at weekends and in holiday weeks only; a weekday evening stays dark and costs nothing.') +
             ruleRow('houses', 'A hut nobody can reach', rules.houses, [['reached', 'Stands shut'], ['always', 'Staffed']], 'Stands shut: on a day when no open run, path or running lift leads to a hut or bar, nobody is paid to mind it.') +
             ruleRow('quiet', 'Lifts when nothing is skied', rules.quiet, [['queue', 'By the queue'], ['set', 'As set']], 'By the queue: on a day without skiing a chairlift or gondola turns with a third of its chairs and brings out more as people wait. As set: at the pace on its card.'),

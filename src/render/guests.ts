@@ -1,324 +1,139 @@
 import * as THREE from 'three/webgpu';
-import { Fn, abs, attribute, float, instanceColor, mix, positionLocal, step, vec4 } from 'three/tsl';
+import { sendInstances } from './tune';
+import { Fn, abs, attribute, dot, float, fract, instanceColor, mix, positionGeometry, positionLocal, referenceAttribute, sin, step, uniform, varying, vec3, vec4 } from 'three/tsl';
 import { World } from '../gen/terrain';
-import { GuestState, POSE, People } from '../sim/people';
-import { SKI as ON_SKIS } from '../sim/network';
+import { Guest, GuestState, POSE, People } from '../sim/people';
+import { SKI as ON_SKIS, XC } from '../sim/network';
 import { applyWorldLighting } from './lighting';
-import { MeshBuilder, RGB, rgb } from './meshBuilder';
+import { PersonPose, buildPerson } from './figures';
+import { RGB, rgb } from './meshBuilder';
+import { Spray, createSpray } from './spray';
+import { Tracks, Under } from './tracks';
 import { N, U, floodLight } from './shared';
-
-const SKI = rgb('#1f2328');
-const PANTS = rgb('#2a3142');
-const SKIN = rgb('#e6b08c');
-const WHITE = rgb('#ffffff');
-const GOGGLE = rgb('#16181c');
-const POLE = rgb('#aeb6bd');
-const BOOT = rgb('#23262c');
-const PACK = rgb('#4a4f3c');
 
 export const JACKETS = ['#e2483d', '#2d7fd3', '#f2b632', '#3aa66a', '#9a56c9', '#f08a3c', '#23b7c4', '#e85f9c', '#f4f1ea', '#30343b', '#b7e04a'];
 const JACKET_RGB = JACKETS.map((hex) => {
   const c = new THREE.Color(hex);
   return [Math.max(c.r, 0.02), Math.max(c.g, 0.02), Math.max(c.b, 0.02)] as RGB;
 });
-/** The jacket a guest wears, as linear colour. */
-export const jacketOf = (look: number): RGB => JACKET_RGB[look % JACKET_RGB.length];
 /**
- * The colour an instance of a person is given: the jacket, and whether they have skis with them.
- * A person on foot is marked by a red below nought, which the material reads to fold the skis
- * and poles away; the colour itself is taken without its sign.
+ * The jacket a guest wears, as linear colour. No two are quite the same shade: from the shade the
+ * material works out the rest of what each person wears, and how tall they are (see createPersonMaterial).
  */
-export function wearOf(g: { look: number; kind: number }, out: THREE.InstancedBufferAttribute, i: number): void {
+export const jacketOf = (look: number): RGB => {
+  const c = JACKET_RGB[look % JACKET_RGB.length];
+  const own = (k: number): number => 0.94 + 0.12 * ((look * k) % 1);
+  return [c[0] * own(0.6180339), c[1] * own(0.7548776), c[2] * own(0.5698402)];
+};
+/**
+ * The colour an instance of a person is given: the jacket, and what they have on their feet.
+ * Whoever has no skis is marked by a red below nought, which the material reads to fold the skis
+ * and poles away; whoever rides a snowboard by a green below nought, which brings the board out.
+ * The colour itself is taken without its signs. (At a rink, on a platform, in the baths' garden
+ * the skis and the board are left at the door.)
+ */
+export function wearOf(g: { look: number; kind: number; board?: boolean; at?: { kind: string } | null }, out: THREE.InstancedBufferAttribute, i: number): void {
   const c = jacketOf(g.look);
-  out.setXYZ(i, g.kind === ON_SKIS ? c[0] : -c[0], c[1], c[2]);
+  const geared = (g.kind === ON_SKIS || g.kind === XC) && !(g.at && g.at.kind !== 'kinder');
+  out.setXYZ(i, geared && !g.board ? c[0] : -c[0], geared && g.board ? -c[1] : c[1], c[2]);
 }
 
 /** People are drawn larger than life so they read from a tycoon camera. */
 export const PERSON_SCALE = 1.6;
 
-export type PersonPose = 'seated' | 'seatedFar' | 'ski' | 'pole1' | 'pole2' | 'walk1' | 'walk2' | 'stand' | 'down' | 'bench' | 'hike1' | 'hike2' | 'bike' | 'far' | 'town0' | 'town1' | 'town2';
+/** The clock everybody walks by, s: it stands while the game does. */
+export const stepClock: N = uniform(0);
+/** How warm it is in the valley, °C: people dress for it. */
+export const airWarmth: N = uniform(0);
+const BARE = rgb('#e8b391');
 
-type V3 = [number, number, number];
-
-/** A box running from p to q, `hx` wide and `hd` deep, for limbs and bodies that lie in the fore-and-aft plane. */
-function slab(b: MeshBuilder, p: V3, q: V3, hx: number, hd: number, col: RGB): void {
-  const d = new THREE.Vector3(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
-  const len = d.length();
-  if (len < 1e-5) return;
-  d.normalize();
-  const side = new THREE.Vector3(1, 0, 0);
-  const v = new THREE.Vector3().crossVectors(d, side);
-  if (v.lengthSq() < 1e-6) v.set(0, 0, 1);
-  v.normalize();
-  const u = new THREE.Vector3().crossVectors(v, d).normalize();
-  b.push(new THREE.Matrix4().makeBasis(u, v, d).setPosition(p[0], p[1], p[2]));
-  b.box([-hx, -hd, 0], [hx, hd, len], col);
-  b.pop();
-}
-
-interface Stance {
-  skis: 'on' | 'carried' | 'none';
-  /** forward tilt of each shin and backward tilt of each thigh, radians */
-  shin: number;
-  thigh: number;
-  /** how far each foot is ahead of the body (walking) */
-  feet: [number, number];
-  /** forward lean of the body */
-  torso: number;
-  /** each arm: swing forward from hanging straight down, and how far it is held out */
-  arms: [[number, number], [number, number]];
-  /** how far the pole tips trail behind the hands, radians from straight down; null for no poles in hand */
-  poles: number | null;
-  /** someone who lives here: a hat and no goggles, nothing on the back */
-  town?: boolean;
-}
-
-/** A standing figure put together from a stance. Faces +z, origin on the snow between the feet. */
-function figure(b: MeshBuilder, st: Stance): void {
-  const jacket = () => (b.forceGlow = 1);
-  const plain = () => (b.forceGlow = 0);
-  plain();
-  let hipY = 0;
-  let hipZ = 0;
-  const walking = st.skis !== 'on';
-  [-1, 1].forEach((s, leg) => {
-    const x = s * (walking ? 0.13 : 0.17);
-    const fz = st.feet[leg];
-    if (walking) {
-      // a straight leg from hip to foot
-      slab(b, [x, 0.14, fz], [x, 0.98, 0], 0.1, 0.1, PANTS);
-      b.box([x - 0.09, 0, fz - 0.16], [x + 0.09, 0.28, fz + 0.18], BOOT);
-      hipY += 0.98 / 2;
-      return;
-    }
-    gear(b, () => b.box([x - 0.06, 0, fz - 0.85], [x + 0.06, 0.04, fz + 0.95], SKI));
-    b.box([x - 0.09, 0.04, fz - 0.16], [x + 0.09, 0.32, fz + 0.14], BOOT);
-    const knee: V3 = [x, 0.3 + 0.5 * Math.cos(st.shin), fz + 0.5 * Math.sin(st.shin)];
-    const hip: V3 = [x, knee[1] + 0.46 * Math.cos(st.thigh), knee[2] - 0.46 * Math.sin(st.thigh)];
-    slab(b, [x, 0.3, fz], knee, 0.1, 0.1, PANTS);
-    slab(b, knee, hip, 0.11, 0.11, PANTS);
-    hipY += hip[1] / 2;
-    hipZ += hip[2] / 2;
-  });
-  const up: V3 = [0, Math.cos(st.torso), Math.sin(st.torso)];
-  const hip: V3 = [0, hipY - 0.06, hipZ];
-  const neck: V3 = [0, hip[1] + up[1] * 0.66, hip[2] + up[2] * 0.66];
-  jacket();
-  slab(b, hip, neck, 0.26, 0.16, WHITE);
-  const hands: V3[] = [];
-  [-1, 1].forEach((s, arm) => {
-    const [swing, out] = st.arms[arm];
-    const sh: V3 = [s * 0.33, neck[1] - up[1] * 0.1, neck[2] - up[2] * 0.1];
-    const hand: V3 = [sh[0] + s * Math.sin(out) * 0.56, sh[1] - Math.cos(swing) * Math.cos(out) * 0.56, sh[2] + Math.sin(swing) * Math.cos(out) * 0.56];
-    slab(b, sh, hand, 0.08, 0.08, WHITE);
-    hands.push(hand);
-  });
-  // helmet over the face
-  const hu = st.torso * 0.5;
-  const head: V3 = [0, neck[1] + Math.cos(hu) * 0.04, neck[2] + Math.sin(hu) * 0.04];
-  b.push(new THREE.Matrix4().makeTranslation(head[0], head[1], head[2]).multiply(new THREE.Matrix4().makeRotationX(hu)));
-  b.box([-0.15, 0.2, -0.16], [0.15, 0.38, 0.16], WHITE);
-  plain();
-  b.box([-0.13, 0, -0.13], [0.13, 0.22, 0.14], SKIN);
-  if (!st.town) b.box([-0.14, 0.12, 0.11], [0.14, 0.22, 0.17], GOGGLE);
-  b.pop();
-  if (st.poles !== null) {
-    for (const h of hands) b.beam(h, [h[0], h[1] - Math.cos(st.poles) * 1.2, h[2] - Math.sin(st.poles) * 1.2], 0.02, POLE);
-  }
-  if (st.skis === 'none' && !st.town) {
-    // a rucksack
-    plain();
-    slab(b, [0, hip[1] + up[1] * 0.14, hip[2] + up[2] * 0.14 - 0.2], [0, neck[1] - up[1] * 0.06, neck[2] - up[2] * 0.06 - 0.2], 0.2, 0.1, PACK);
-  }
-  if (st.skis === 'carried') {
-    // skis over the right shoulder, poles in the other hand
-    const sx = 0.36;
-    const h = hands[0];
-    gear(b, () => {
-      b.beam([sx, neck[1] - 0.5, neck[2] + 0.5], [sx, neck[1] + 0.86, neck[2] - 0.62], 0.05, SKI);
-      b.beam([sx - 0.07, neck[1] - 0.48, neck[2] + 0.46], [sx - 0.07, neck[1] + 0.88, neck[2] - 0.66], 0.05, SKI);
-      b.beam([h[0], h[1], h[2] + 0.55], [h[0], h[1] + 0.12, h[2] - 0.6], 0.02, POLE);
-    });
-  }
-}
-
-/** Skis and what goes with them: marked so the figure can shed them in summer. */
-function gear(b: MeshBuilder, draw: () => void): void {
-  b.forceSnow = 1;
-  draw();
-  b.forceSnow = 0;
-}
-
-/** Low-poly person in one of the poses the game draws. Faces +z; origin on the snow (for `seated`: the bench top). */
-export function buildPerson(pose: PersonPose): THREE.BufferGeometry {
-  const b = new MeshBuilder();
-  b.forceSnow = 0;
-  const M = () => new THREE.Matrix4();
-  const jacket = () => (b.forceGlow = 1);
-  const plain = () => (b.forceGlow = 0);
-  plain();
-  if (pose === 'seated') {
-    // thighs forward, shins down, skis dangling
-    for (const s of [-1, 1]) {
-      b.box([s * 0.16 - 0.1, 0.0, -0.1], [s * 0.16 + 0.1, 0.2, 0.5], PANTS);
-      b.box([s * 0.16 - 0.09, -0.5, 0.36], [s * 0.16 + 0.09, 0.05, 0.54], PANTS);
-      b.push(M().makeTranslation(s * 0.16, -0.56, 0.5).multiply(M().makeRotationX(0.25)));
-      gear(b, () => b.box([-0.07, -0.03, -0.75], [0.07, 0.02, 0.95], SKI));
-      b.pop();
-    }
-    jacket();
-    b.box([-0.26, 0.15, -0.2], [0.26, 0.8, 0.12], WHITE);
-    for (const s of [-1, 1]) b.box([s * 0.34 - 0.08, 0.28, -0.1], [s * 0.34 + 0.08, 0.74, 0.3], WHITE);
-    b.box([-0.15, 0.98, -0.17], [0.15, 1.16, 0.15], WHITE);
-    plain();
-    b.box([-0.13, 0.8, -0.13], [0.13, 1.0, 0.13], SKIN);
-    b.box([-0.14, 0.92, 0.1], [0.14, 1.02, 0.16], GOGGLE);
-  } else if (pose === 'seatedFar') {
-    // on a chair across the valley: legs, skis, a jacket and a head
-    b.box([-0.26, -0.5, -0.1], [0.26, 0.2, 0.54], PANTS);
-    gear(b, () => b.box([-0.23, -0.62, -0.25], [0.23, -0.57, 1.4], SKI));
-    jacket();
-    b.box([-0.42, 0.15, -0.2], [0.42, 0.8, 0.3], WHITE);
-    b.box([-0.15, 0.8, -0.17], [0.15, 1.16, 0.15], WHITE);
-    plain();
-  } else if (pose === 'bench') {
-    // on a bench at a hut: skis off, feet on the deck, elbows on the table, helmet off
-    for (const s of [-1, 1]) {
-      b.box([s * 0.16 - 0.1, 0.5, -0.12], [s * 0.16 + 0.1, 0.7, 0.44], PANTS);
-      b.box([s * 0.16 - 0.09, 0.2, 0.3], [s * 0.16 + 0.09, 0.55, 0.47], PANTS);
-      b.box([s * 0.16 - 0.09, 0, 0.26], [s * 0.16 + 0.09, 0.26, 0.56], BOOT);
-    }
-    jacket();
-    slab(b, [0, 0.62, -0.02], [0, 1.26, 0.1], 0.26, 0.16, WHITE);
-    for (const s of [-1, 1]) {
-      slab(b, [s * 0.33, 1.18, 0.08], [s * 0.36, 0.92, 0.3], 0.08, 0.08, WHITE);
-      slab(b, [s * 0.36, 0.92, 0.3], [s * 0.2, 0.9, 0.58], 0.07, 0.07, WHITE);
-    }
-    plain();
-    b.box([-0.13, 1.3, -0.02], [0.13, 1.54, 0.25], SKIN);
-    // a woolly hat in the jacket's colour
-    jacket();
-    b.box([-0.15, 1.5, -0.05], [0.15, 1.66, 0.27], WHITE);
-    plain();
-  } else if (pose === 'down') {
-    // sat in the snow, legs out in front, propped on the hands
-    for (const s of [-1, 1]) {
-      slab(b, [s * 0.17, 0.2, 0], [s * 0.17, 0.42, 0.42], 0.11, 0.11, PANTS);
-      slab(b, [s * 0.17, 0.42, 0.42], [s * 0.17, 0.22, 0.86], 0.1, 0.1, PANTS);
-      b.box([s * 0.17 - 0.09, 0.08, 0.8], [s * 0.17 + 0.09, 0.36, 1.06], BOOT);
-      b.push(M().makeTranslation(s * 0.2, 0.3, 0.98).multiply(M().makeRotationX(-0.9 - s * 0.12)).multiply(M().makeRotationY(s * 0.3)));
-      b.box([-0.06, -0.02, -0.7], [0.06, 0.02, 1.05], SKI);
-      b.pop();
-    }
-    jacket();
-    slab(b, [0, 0.16, 0], [0, 0.78, -0.2], 0.26, 0.16, WHITE);
-    for (const s of [-1, 1]) slab(b, [s * 0.33, 0.7, -0.18], [s * 0.44, 0.06, -0.5], 0.08, 0.08, WHITE);
-    b.box([-0.15, 1.0, -0.4], [0.15, 1.18, -0.08], WHITE);
-    plain();
-    b.box([-0.13, 0.8, -0.37], [0.13, 1.02, -0.1], SKIN);
-    b.box([-0.14, 0.92, -0.13], [0.14, 1.02, -0.07], GOGGLE);
-    b.beam([0.6, 0.04, -0.3], [0.75, 0.04, 0.9], 0.02, POLE);
-  } else if (pose === 'far') {
-    // from across the valley a person is a dark pair of legs, a jacket and a head
-    gear(b, () => b.box([-0.2, 0, -0.5], [0.2, 0.05, 0.6], SKI));
-    b.box([-0.19, 0.05, -0.12], [0.19, 0.78, 0.14], PANTS);
-    jacket();
-    b.box([-0.3, 0.74, -0.16], [0.3, 1.36, 0.22], WHITE);
-    b.box([-0.15, 1.36, -0.1], [0.15, 1.66, 0.2], WHITE);
-  } else if (pose === 'ski') {
-    figure(b, { skis: 'on', shin: 0.42, thigh: 0.75, feet: [0, 0], torso: 0.5, arms: [[0.95, 0.4], [0.95, 0.4]], poles: 1.05 });
-  } else if (pose === 'pole1') {
-    // reaching forward to plant the poles
-    figure(b, { skis: 'on', shin: 0.2, thigh: 0.3, feet: [0, 0], torso: 0.42, arms: [[1.3, 0.14], [1.3, 0.14]], poles: -0.22 });
-  } else if (pose === 'pole2') {
-    // the push: folded over, arms driven back past the hips
-    figure(b, { skis: 'on', shin: 0.3, thigh: 0.52, feet: [0, 0], torso: 0.82, arms: [[-0.55, 0.2], [-0.55, 0.2]], poles: 1.15 });
-  } else if (pose === 'stand') {
-    figure(b, { skis: 'on', shin: 0.1, thigh: 0.12, feet: [0, 0], torso: 0.07, arms: [[0.22, 0.3], [0.22, 0.3]], poles: 0.02 });
-  } else if (pose === 'hike1' || pose === 'hike2') {
-    // summer: on foot with a rucksack, arms swinging against the legs
-    const fwd = pose === 'hike1' ? 1 : -1;
-    figure(b, { skis: 'none', shin: 0, thigh: 0, feet: [0.27 * fwd, -0.27 * fwd], torso: 0.08, arms: [[-0.45 * fwd, 0.1], [0.45 * fwd, 0.1]], poles: null });
-  } else if (pose === 'bike') {
-    // summer: on a mountain bike, up on the pedals, weight back, elbows out
-    const tyre = SKI;
-    const frame = rgb('#c9ced3');
-    for (const z of [-0.56, 0.6]) b.wheel([0, 0.35, z], [1, 0, 0], 0.35, 0.045, 10, tyre, rgb('#8f979e'));
-    const seat: V3 = [0, 0.86, -0.24];
-    const head: V3 = [0, 0.93, 0.4];
-    const crank: V3 = [0, 0.33, 0.0];
-    b.beam([0, 0.35, -0.56], seat, 0.035, frame);
-    b.beam([0, 0.35, -0.56], crank, 0.035, frame);
-    b.beam(seat, crank, 0.04, frame);
-    b.beam(seat, head, 0.04, frame);
-    b.beam(crank, head, 0.045, frame);
-    b.beam(head, [0, 0.35, 0.6], 0.04, GOGGLE);
-    b.box([-0.07, 0.86, -0.4], [0.07, 0.91, -0.14], GOGGLE);
-    b.box([-0.32, 0.98, 0.36], [0.32, 1.02, 0.42], GOGGLE);
-    // legs: one pedal forward, one back
-    const hip: V3 = [0, 1.08, -0.2];
-    [-1, 1].forEach((s2, leg) => {
-      const foot: V3 = [s2 * 0.13, 0.34 + (leg ? 0.1 : -0.06), leg ? 0.16 : -0.16];
-      const knee: V3 = [s2 * 0.14, 0.78, foot[2] + 0.18];
-      slab(b, foot, knee, 0.09, 0.09, PANTS);
-      slab(b, knee, [s2 * 0.12, hip[1], hip[2]], 0.1, 0.1, PANTS);
-      b.box([foot[0] - 0.08, foot[1] - 0.1, foot[2] - 0.14], [foot[0] + 0.08, foot[1] + 0.04, foot[2] + 0.16], BOOT);
-    });
-    const neck: V3 = [0, 1.52, 0.2];
-    jacket();
-    slab(b, hip, neck, 0.25, 0.15, WHITE);
-    for (const s2 of [-1, 1]) {
-      const sh: V3 = [s2 * 0.3, 1.46, 0.16];
-      const elbow: V3 = [s2 * 0.42, 1.22, 0.26];
-      slab(b, sh, elbow, 0.075, 0.075, WHITE);
-      slab(b, elbow, [s2 * 0.28, 1.02, 0.39], 0.07, 0.07, WHITE);
-    }
-    // a full helmet with a peak
-    b.box([-0.16, 1.62, 0.08], [0.16, 1.84, 0.42], WHITE);
-    b.box([-0.13, 1.8, 0.4], [0.13, 1.84, 0.54], WHITE);
-    plain();
-    b.box([-0.12, 1.56, 0.16], [0.12, 1.68, 0.4], SKIN);
-    b.box([-0.13, 1.66, 0.36], [0.13, 1.74, 0.43], GOGGLE);
-    slab(b, [0, hip[1] + 0.12, hip[2] - 0.1], [0, neck[1] - 0.06, neck[2] - 0.16], 0.17, 0.08, PACK);
-  } else if (pose === 'town0' || pose === 'town1' || pose === 'town2') {
-    // a villager about the lanes: standing, or in one of two strides
-    const fwd = pose === 'town0' ? 0 : pose === 'town1' ? 1 : -1;
-    figure(b, { skis: 'none', town: true, shin: 0, thigh: 0, feet: [0.24 * fwd, -0.24 * fwd], torso: 0.05, arms: [[-0.4 * fwd, 0.08], [0.4 * fwd, 0.08]], poles: null });
-  } else {
-    const fwd = pose === 'walk1' ? 1 : -1;
-    figure(b, { skis: 'carried', shin: 0, thigh: 0, feet: [0.27 * fwd, -0.27 * fwd], torso: 0.06, arms: [[0.42 * fwd, 0.12], [1.5, 0.05]], poles: null });
-  }
-  b.forceGlow = null;
-  b.forceSnow = null;
-  return b.build();
-}
+/** Trousers; helmets and hats; the bright things (scarf, stripe, goggles, skis). */
+const LEGWEAR = ['#262e42', '#1c1e23', '#474e5b', '#5c4a38', '#8a94a0'].map(rgb);
+const HATS = ['#f1f0ec', '#23262b', '#c23a31', '#2f6db0', '#e3a92f'].map(rgb);
+const BRIGHTS = ['#f0b430', '#e7e4dc', '#e2583a', '#2fb3bd', '#7ec04a'].map(rgb);
 
 export function createPersonMaterial(): THREE.MeshLambertNodeMaterial {
   const mat = new THREE.MeshLambertNodeMaterial();
   const aColor: N = attribute('aColor', 'vec3');
   const aData: N = attribute('aData', 'vec2');
+  const aSwing: N = attribute('aSwing', 'vec4');
   const inst: N = instanceColor;
   // (the jacket's colour; its red carries a sign that says whether the person has skis, see wearOf)
   const wear: N = abs(inst);
-  // the renderer multiplies by the instance colour; apply it only to the jacket parts
-  mat.colorNode = Fn(() => mix(aColor, aColor.mul(wear), aData.y).div(inst))();
+  // what else is this person's own follows from the exact shade of their jacket
+  const own = (a: number, b: number, c: number): N => fract(sin(dot(wear, vec3(a, b, c))).mul(4375.85));
+  const own1: N = own(127.1, 311.7, 74.7);
+  const own2: N = own(269.5, 183.3, 246.1);
+  const own3: N = own(113.5, 271.9, 124.6);
+  const pick = (list: RGB[], at: N): N => {
+    let out: N = vec3(...list[0]);
+    for (let i = 1; i < list.length; i++) out = mix(out, vec3(...list[i]), step(i / list.length, at));
+    return out;
+  };
+  // some have their jacket sleeves up at ten degrees, others not before fifteen
+  const warm: N = step(own2.mul(5).add(10), airWarmth);
+  // (all of it settled at the corners of the triangles: nothing of it changes across one)
+  const colour: N = varying(
+    Fn(() => {
+      const whose: N = aData.y;
+      const is = (k: number): N => step(k - 0.5, whose).mul(step(whose, k + 0.5));
+      // some go in trousers of the jacket's colour, a shade darker, and some in a helmet of it
+      const legs = mix(pick(LEGWEAR, own1.mul(1.25).min(0.999)), wear.mul(0.42), step(0.8, own1));
+      const hat = mix(pick(HATS, own2.mul(1.35).min(0.999)), wear, step(0.74, own2));
+      const tint: N = vec3(1).toVar();
+      tint.assign(mix(tint, wear, is(1)));
+      tint.assign(mix(tint, legs, is(2)));
+      tint.assign(mix(tint, hat, is(3)));
+      tint.assign(mix(tint, pick(BRIGHTS, own3), is(4).add(is(6)).add(is(9)).add(is(10))));
+      tint.assign(mix(tint, wear, is(7)));
+      return mix(aColor.mul(tint), vec3(...BARE), is(5).add(is(6)).add(is(7)).mul(warm));
+    })(),
+  );
+  // the renderer multiplies by the instance colour: divide it out again
+  mat.colorNode = colour.div(inst);
   // under the floodlights a skier is lit like the snow around them
-  mat.emissiveNode = Fn(() => mix(aColor, aColor.mul(wear), aData.y).mul(floodLight()).mul(0.9))();
-  // someone on foot carries no skis: for them those parts fold away to nothing
-  mat.positionNode = Fn(() => positionLocal.mul(float(1).sub(aData.x.mul(float(1).sub(step(0, inst.x))))))();
+  mat.emissiveNode = Fn(() => colour.mul(floodLight()).mul(0.9))();
+  mat.positionNode = Fn(() => {
+    // someone on foot carries no skis: for them those parts fold away to nothing; and a board is there only for those who ride one
+    const isBoard: N = step(1.5, aData.x);
+    const isSkis: N = step(0.5, aData.x).sub(isBoard);
+    const there: N = float(1).sub(isSkis.mul(float(1).sub(step(0, inst.x)))).sub(isBoard.mul(step(0, inst.y)));
+    // goggles go with skis and boards, bobbles with the cold
+    const geared: N = step(0, inst.x).max(float(1).sub(step(0, inst.y)));
+    const goggles: N = step(7.5, aData.y).mul(step(aData.y, 9.5));
+    const worn: N = float(1).sub(goggles.mul(float(1).sub(geared))).sub(step(9.5, aData.y).mul(warm));
+    // the swing from one end of the movement to the other, each in their own time; on foot, up and down with it
+    const beat: N = sin(stepClock.mul(abs(aSwing.w)).mul(own2.mul(0.16).add(0.92)).add(own1.mul(6.2832)));
+    const rise: N = float(1).sub(beat.mul(beat)).mul(0.045).mul(step(aSwing.w, -0.01));
+    const at: N = positionGeometry.add(aSwing.xyz.mul(beat.mul(0.5).add(0.5))).add(vec3(0, rise, 0));
+    // tall and short, broad and slight
+    const tall = own3.mul(0.17).add(0.9);
+    const broad = own1.mul(0.16).add(0.93);
+    const own: N = at.mul(vec3(broad, tall, broad)).mul(there).mul(worn);
+    // three.js has put the person in their place by now (positionLocal): what changed about them is turned the way they face, and added
+    const place: N = referenceAttribute('instanceMatrix', 'mat4');
+    return positionLocal.add(place.mul(vec4(own.sub(positionGeometry), 0)).xyz);
+  })();
   applyWorldLighting(mat);
   return mat;
 }
 
+export type { PersonPose } from './figures';
+export { buildPerson } from './figures';
+
 export interface GuestViews {
   group: THREE.Group;
-  /** `dt` is real seconds, for the easing and the poling rhythm */
-  update(dt: number, camera: THREE.Camera): void;
+  /** `dt` is real seconds, for the easing; `going` whether the game runs (or everybody stands still in mid-step) */
+  update(dt: number, camera: THREE.Camera, going: boolean): void;
   /** people drawn in full and as specks, last frame */
   stats: { near: number; far: number };
 }
 
-const NEAR_POSES: PersonPose[] = ['ski', 'pole1', 'pole2', 'walk1', 'walk2', 'stand', 'down', 'bench', 'hike1', 'hike2', 'bike'];
+const POSES: PersonPose[] = ['ski', 'pole', 'walk', 'hike', 'rest', 'stand', 'down', 'bench', 'bike', 'board', 'push', 'carry', 'boardSit', 'stride'];
+const at = Object.fromEntries(POSES.map((p, i) => [p, i])) as Record<PersonPose, number>;
+/** Within this share of the near distance people are drawn rounded, beyond it in a few boxes. */
+const FINE = 0.17;
+const FINE_CAP = 700;
 
 /** A green disc with a white cross, the sign of first aid: it hangs over someone lying hurt in the snow until help comes. */
 function buildBeacon(): THREE.BufferGeometry {
@@ -351,25 +166,24 @@ function buildBeacon(): THREE.BufferGeometry {
 }
 
 /** Everyone on the mountain who is not sitting on a lift. */
-export function createGuests(world: World, people: People, material: THREE.Material, opts: { near: number; cap: number }): GuestViews {
+export function createGuests(world: World, people: People, material: THREE.Material, opts: { near: number; cap: number }, tracks?: { tracks: Tracks; under: (g: Guest) => Under }): GuestViews {
   const group = new THREE.Group();
-  const meshes = new Map<PersonPose, THREE.InstancedMesh>();
-  const make = (pose: PersonPose, cap: number, shadow: boolean) => {
-    const mesh = new THREE.InstancedMesh(buildPerson(pose), material, cap);
+  const make = (pose: PersonPose, cap: number, fine: boolean, shadow: boolean) => {
+    const mesh = new THREE.InstancedMesh(buildPerson(pose, fine), material, cap);
     mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
     mesh.castShadow = shadow;
     mesh.frustumCulled = false;
     mesh.count = 0;
-    meshes.set(pose, mesh);
     group.add(mesh);
     return mesh;
   };
-  for (const p of NEAR_POSES) make(p, opts.cap, true);
-  const far = make('far', 6200, false);
-  const order: PersonPose[] = [...NEAR_POSES, 'far'];
-  const list = order.map((p) => meshes.get(p)!);
-  const counts = new Int32Array(order.length);
-  const FAR = order.length - 1;
+  // each pose twice, rounded and plain, and one figure for the far side of the valley
+  const N1 = POSES.length;
+  const FAR = N1 * 2;
+  const list = [...POSES.map((p) => make(p, FINE_CAP, true, true)), ...POSES.map((p) => make(p, opts.cap, false, true)), make('far', 6200, false, false)];
+  const counts = new Int32Array(list.length);
+  const spray: Spray = createSpray(world);
+  group.add(spray.mesh);
 
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -393,8 +207,9 @@ export function createGuests(world: World, people: People, material: THREE.Mater
   group.add(beacons);
   const sclBeacon = new THREE.Vector3();
 
-  const update = (dt: number, camera: THREE.Camera) => {
+  const update = (dt: number, camera: THREE.Camera, going: boolean) => {
     clock += dt;
+    if (going) stepClock.value += Math.min(0.1, dt);
     counts.fill(0);
     let hurt = 0;
     const k = Math.min(1, dt * 11);
@@ -402,24 +217,36 @@ export function createGuests(world: World, people: People, material: THREE.Mater
     const cy = camera.position.y;
     const cz = camera.position.z;
     const near2 = opts.near * opts.near;
+    const fine2 = near2 * FINE * FINE;
     for (const g of people.guests) {
-      if (g.state === GuestState.Ride || g.state === GuestState.Gone || g.pose === POSE.inside) continue;
+      if (g.state === GuestState.Ride || g.state === GuestState.Gone || g.pose === POSE.inside) {
+        tracks?.tracks.lift(g);
+        continue;
+      }
       const want = Math.atan2(g.hx, g.hz);
       if (Number.isNaN(g.ry) || g.pose === POSE.sit) {
         g.rx = g.x;
         g.rz = g.z;
         g.rh = want;
+        g.rl = g.lean;
       } else {
         g.rx += (g.x - g.rx) * k;
         g.rz += (g.z - g.rz) * k;
         let d = want - g.rh;
         if (d > Math.PI) d -= Math.PI * 2;
         else if (d < -Math.PI) d += Math.PI * 2;
-        g.rh += d * k;
+        g.rh += d * k * 0.75;
+        // (they come over from one edge to the other, not at a stroke)
+        g.rl += (g.lean - g.rl) * Math.min(1, dt * 7);
       }
-      const y = world.heightAt(g.rx, g.rz);
+      // (on a platform out over the drop, a bridge, the ice of a rink: at its height, not the ground's)
+      const y = Number.isNaN(g.deck) ? world.heightAt(g.rx, g.rz) : g.deck;
       g.ry = y;
       const d2 = (g.rx - cx) ** 2 + (y - cy) ** 2 + (g.rz - cz) ** 2;
+      if (tracks && going) {
+        const onSkis = g.kind === ON_SKIS && (g.pose === POSE.ski || g.pose === POSE.pole);
+        if (onSkis || (g.pose === POSE.walk && Number.isNaN(g.deck))) tracks.tracks.pass(g, g.rx, g.rz, g.rh, !onSkis ? 'boots' : g.board ? 'board' : 'skis', d2, () => tracks.under(g));
+      }
       if (g.hurtFor > 0 && hurt < BEACONS) {
         const size = Math.max(1.1, Math.sqrt(d2) / 55) * (1 + 0.1 * Math.sin(clock * 5));
         pos.set(g.rx, y + 2.2 + size * 1.7, g.rz);
@@ -436,23 +263,39 @@ export function createGuests(world: World, people: People, material: THREE.Mater
         q.setFromEuler(e);
         m.compose(pos, q, sclFar);
       } else {
-        const beat = (clock * 1.5 + g.id * 0.37) % 1 < 0.5;
-        if (g.pose === POSE.ski) slot = 0;
-        else if (g.pose === POSE.pole) slot = beat ? 1 : 2;
-        else if (g.pose === POSE.walk) slot = ((clock * 2 + g.id * 0.37) % 1 < 0.5 ? 3 : 4) + (g.kind !== ON_SKIS ? 5 : 0);
-        else if (g.pose === POSE.down) slot = 6;
-        else if (g.pose === POSE.sit) slot = 7;
-        else if (g.pose === POSE.bike) slot = 10;
-        else slot = 5;
-        if (counts[slot] >= opts.cap) continue;
+        const boarding = g.board && g.kind === ON_SKIS && !g.at;
+        if (g.pose === POSE.ski) slot = boarding ? at.board : at.ski;
+        else if (g.pose === POSE.pole) slot = boarding ? at.push : at.pole;
+        else if (g.pose === POSE.walk) slot = boarding ? at.carry : g.kind !== ON_SKIS && g.kind !== XC ? at.hike : at.walk;
+        else if (g.pose === POSE.stride) slot = at.stride;
+        else if (g.pose === POSE.down) slot = boarding ? at.boardSit : at.down;
+        else if (g.pose === POSE.sit) slot = at.bench;
+        else if (g.pose === POSE.bike) slot = at.bike;
+        else slot = g.kind !== ON_SKIS && g.kind !== XC ? at.rest : at.stand;
+        const onSnow = slot === at.ski || slot === at.pole || slot === at.board || slot === at.push || slot === at.stride || slot === at.bike;
+        const inTrack = slot === at.stride;
+        if (d2 < fine2) {
+          // snow off the edges: the harder the turn and the faster, the more of it
+          const cut = Math.abs(g.rl) * Math.min(1.4, g.speed / 9);
+          if (going && (slot === at.ski || slot === at.board) && cut > 0.06 && Math.random() < cut * dt * 95) {
+            const sx = Math.sin(g.rh);
+            const sz = Math.cos(g.rh);
+            const out = g.rl > 0 ? 1 : -1;
+            const v = Math.min(7, g.speed) * 0.28;
+            spray.throw(g.rx - sx * 0.9 + sz * out * 0.35, y + 0.18, g.rz - sz * 0.9 - sx * out * 0.35, sx * v + sz * out * (1.2 + cut * 3), 1 + cut * 2.4 + Math.random(), sz * v - sx * out * (1.2 + cut * 3), 0.26 + cut * 0.75);
+          }
+          if (counts[slot] >= FINE_CAP) slot += N1;
+        } else slot += N1;
+        if (slot >= N1 && counts[slot] >= opts.cap) continue;
         let pitch = 0;
-        if (slot <= 2 || slot === 10) {
+        if (onSnow && Number.isNaN(g.deck)) {
           // stand square to the slope under the skis (or the wheels)
           const ahead = world.heightAt(g.rx + Math.sin(g.rh) * 1.6, g.rz + Math.cos(g.rh) * 1.6);
           pitch = Math.atan((y - ahead) / 1.6) * 0.85;
         }
-        pos.set(g.rx, y + 0.04, g.rz);
-        e.set(pitch, g.rh, g.lean, 'YXZ');
+        // (in the tracks of a cross-country track: on the pressed snow, which lies above the ground)
+        pos.set(g.rx, y + (inTrack ? 0.29 : 0.04), g.rz);
+        e.set(pitch, g.rh, g.rl, 'YXZ');
         q.setFromEuler(e);
         m.compose(pos, q, scl);
       }
@@ -467,15 +310,15 @@ export function createGuests(world: World, people: People, material: THREE.Mater
       mesh.count = counts[s];
       mesh.visible = counts[s] > 0;
       if (counts[s]) {
-        mesh.instanceMatrix.needsUpdate = true;
-        mesh.instanceColor!.needsUpdate = true;
+        sendInstances(mesh);
       }
       if (s !== FAR) stats.near += counts[s];
     }
+    spray.update(going ? dt : 0);
     stats.far = counts[FAR];
     beacons.count = hurt;
     beacons.visible = hurt > 0;
-    if (hurt) beacons.instanceMatrix.needsUpdate = true;
+    if (hurt) sendInstances(beacons);
   };
 
   return { group, update, stats };

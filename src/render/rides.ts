@@ -11,7 +11,8 @@ import { MeshBuilder, RGB, SURF, V3, rgb, scaleRgb } from './meshBuilder';
  * it; the wires of a zip line from its tower to a landing down the hill, with people coming
  * down them; and the wire and iron steps of a via ferrata up the rock it stands under, with
  * climbers on it. All are worked out from where the thing stands and the ground as it is, the
- * same way the planner works them out.
+ * same way the planner works them out. Nothing goes round empty: a sled sets off, someone
+ * leaves the tower, a climber starts up the rock, once for each visitor who has gone in.
  */
 export interface Rides {
   group: THREE.Group;
@@ -19,8 +20,8 @@ export interface Rides {
   sync(buildings: Building[], ground: number): void;
   /** while one is being placed: where its rail or wire would run (red where it may not) */
   preview(plan: BuildingPlan | null): void;
-  /** `dt` in game seconds as they are shown; `day`: the hours they run; `summer`: the rock is dry and the iron way open */
-  update(dt: number, day: boolean, summer: boolean): void;
+  /** `dt` in game seconds as they are shown; `visited`: how many have gone in at a ride so far today, by the building's number */
+  update(dt: number, visited: (id: number) => number): void;
 }
 
 const RAIL = rgb('#c9ced3');
@@ -125,6 +126,27 @@ export function createRides(world: World, material: THREE.Material): Rides {
   let zips: ZipRide[] = [];
   let ferratas: FerrataRide[] = [];
   let clock = 0;
+  /** laps owed to each ride (one for each visitor who has gone in), and how many it had had at the last look */
+  const owed = new Map<number, number>();
+  const counted = new Map<number, number>();
+  /** each sled, rider and climber: the lap it is on, and whether it set off on it with someone */
+  const laps = new WeakMap<THREE.Mesh, { lap: number; on: boolean }>();
+  /** Does this one go round on lap number `lap` of ride `id`? It sets off only if someone is owed the ride, and then finishes what it began. */
+  const sets = (m: THREE.Mesh, id: number, lap: number): boolean => {
+    let rec = laps.get(m);
+    if (!rec) {
+      // (first seen part-way round: it waits for its next start)
+      laps.set(m, (rec = { lap, on: false }));
+      return false;
+    }
+    if (rec.lap !== lap) {
+      rec.lap = lap;
+      const due = owed.get(id) ?? 0;
+      rec.on = due > 0;
+      if (rec.on) owed.set(id, due - 1);
+    }
+    return rec.on;
+  };
 
   const mesh = (b: MeshBuilder): THREE.Mesh => {
     const m = new THREE.Mesh(b.build(), material);
@@ -459,21 +481,31 @@ export function createRides(world: World, material: THREE.Material): Rides {
       ghost.castShadow = false;
       group.add(ghost);
     },
-    update(dt, day, summer) {
+    update(dt, visited) {
       clock += dt;
+      // one lap is owed for each visitor who has gone in since the last look (a few at most: the rest ride double)
+      for (const list of [ferratas, coasters, zips] as { id: number }[][]) {
+        for (const r of list) {
+          const n = visited(r.id);
+          const was = counted.get(r.id);
+          if (was !== undefined && n > was) owed.set(r.id, Math.min(8, (owed.get(r.id) ?? 0) + n - was));
+          counted.set(r.id, n);
+        }
+      }
       for (const f of ferratas) {
         const r = f.route;
         const total = f.at[r.count - 1];
         for (let s = 0; s < f.climbers.length; s++) {
           const m = f.climbers[s];
-          if (!f.open || !day || !summer || r.count < 2 || total < 4) {
+          if (!f.open || r.count < 2 || total < 4) {
             m.visible = false;
             continue;
           }
           // a slow way up, one behind the other; from the top they walk off down the back
           const lap = total + 14;
-          const d = (clock * 0.32 + (s * lap) / f.climbers.length + f.id * 3) % lap;
-          if (d >= total) {
+          const way = clock * 0.32 + (s * lap) / f.climbers.length + f.id * 3;
+          const d = way % lap;
+          if (!sets(m, f.id, Math.floor(way / lap)) || d >= total) {
             m.visible = false;
             continue;
           }
@@ -499,13 +531,14 @@ export function createRides(world: World, material: THREE.Material): Rides {
         const t = c.track;
         for (let s = 0; s < c.sleds.length; s++) {
           const m = c.sleds[s];
-          if (!c.open || !day) {
+          if (!c.open) {
             m.visible = false;
             continue;
           }
-          const tau = (clock + (s * c.lap) / c.sleds.length + c.id * 7) % c.lap;
+          const way = clock + (s * c.lap) / c.sleds.length + c.id * 7;
+          const tau = way % c.lap;
           const run = c.at[t.count - 1];
-          if (tau >= run) {
+          if (!sets(m, c.id, Math.floor(way / c.lap)) || tau >= run) {
             // at the platform, between rides: the sleds drawn standing in the station are these
             m.visible = false;
             continue;
@@ -533,12 +566,13 @@ export function createRides(world: World, material: THREE.Material): Rides {
       }
       for (const zr of zips) {
         for (const r of zr.riders) {
-          if (!zr.open || !day) {
+          if (!zr.open) {
             r.mesh.visible = false;
             continue;
           }
-          const tau = (clock + r.offset * zr.round + zr.id * 5) % zr.round;
-          if (tau >= zr.span) {
+          const way = clock + r.offset * zr.round + zr.id * 5;
+          const tau = way % zr.round;
+          if (!sets(r.mesh, zr.id, Math.floor(way / zr.round)) || tau >= zr.span) {
             r.mesh.visible = false;
             continue;
           }

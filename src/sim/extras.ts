@@ -238,7 +238,7 @@ export const BOOST_CAP = 0.25;
 /** A reservoir: what the cannons' snow costs with one, and how much faster they make it. */
 export const RESERVOIR_COST = 0.6;
 export const RESERVOIR_RATE = 1.25;
-/** A snow depot: centimetres of last winter's snow on the runs within its reach when winter begins. */
+/** A snow depot: centimetres of last winter's snow spread on the stretches of run within its reach, when the frost comes back (or when the owner's rule says). */
 export const DEPOT_SNOW = 25;
 export const DEPOT_REACH = 800;
 /** What keeping the heap covered costs on a summer day. */

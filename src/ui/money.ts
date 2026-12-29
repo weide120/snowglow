@@ -60,6 +60,7 @@ const TICKET_NAMES: [string, string][] = [
   ['evening', 'Evening'],
   ['foot', 'On foot'],
   ['bike', 'With a bike'],
+  ['track', 'Cross-country track'],
 ];
 /** What the owner can put on the pass or take off it: one row each, with its steps. */
 const OPTS: { key: string; name: string; steps: [number, string][] }[] = [

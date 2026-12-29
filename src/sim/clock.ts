@@ -11,6 +11,8 @@ export const OPEN_HOUR = 8.5;
 export const CLOSE_HOUR = 16.5;
 /** The night runs this many times faster than the day, between these hours. */
 export const NIGHT_RATE = 14;
+/** The hour the sun goes down behind the mountains: half past four in deep winter, half past seven at midsummer (`green`: 0 in deep winter, 1 in high summer). */
+export const sunsetHour = (green: number): number => 16.5 + 3 * green;
 export const NIGHT_FROM = 18.5;
 export const NIGHT_TO = 6.75;
 /** Night skiing: the lifts by the floodlit runs load again between these hours, and the night's hurry waits until after. */

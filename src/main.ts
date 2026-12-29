@@ -12,12 +12,17 @@ import { createBuildings } from './render/village';
 import { createTradeSigns } from './render/tradeSigns';
 import { houseLocal, houseParts } from './gen/houses';
 import { createRoad } from './render/road';
+import { createTracks } from './render/tracks';
 import { createTrails } from './render/trails';
 import { createGliders } from './render/gliders';
 import { createRides } from './render/rides';
+import { POSE } from './sim/people';
+import type { Lot } from './render/driving';
+import { roadState } from './render/tarmac';
 import { createTraffic } from './render/traffic';
 import { createVillagers } from './render/villagers';
-import { parkingPlaces } from './sim/village';
+import { createVillageYard } from './render/villageYard';
+import { createSmoke } from './render/smoke';
 import { Environment } from './render/environment';
 import { createForest } from './render/forest';
 import { createGrass } from './render/grass';
@@ -46,14 +51,14 @@ import { createPropMaterial } from './render/props';
 import { createRocks } from './render/rocks';
 import { createSnowcats } from './render/snowcats';
 import { U, sizeFloodMap } from './render/shared';
-import { buildPerson, createGuests, createPersonMaterial } from './render/guests';
+import { airWarmth, buildPerson, createGuests, createPersonMaterial } from './render/guests';
 import { createTerrain } from './render/terrain';
 import { createBuilder } from './game/builder';
 import { Session, SessionSave, moodWord } from './game/session';
-import { CLOSE_HOUR, OPEN_HOUR, SPEEDS } from './sim/clock';
+import { CLOSE_HOUR, OPEN_HOUR, SECONDS_PER_HOUR, SPEEDS } from './sim/clock';
 import { dayWords } from './sim/management';
 import { sumOf } from './sim/economy';
-import { Building, BuildingPlan, BUILDING_TYPES, DORM_BEDS, PER_CAR, PER_CAR_SHARED, groundByGrade, Rect, Resort, SaveData, seatsOf, servesGuests, SNOW_GOOD, SNOW_MIN, SUNSET_OPEN } from './sim/resort';
+import { Building, BuildingPlan, BUILDING_TYPES, DORM_BEDS, PER_CAR, PER_CAR_SHARED, groundByGrade, Rect, RUN_STEP, Resort, SaveData, seatsOf, servesGuests, SNOW_GOOD, SNOW_MIN, SUNSET_OPEN } from './sim/resort';
 import { Network, buildNetwork } from './sim/network';
 import { GOAL_ICON, goalsPanel } from './ui/goals';
 import { GOALS } from './sim/goals';
@@ -67,6 +72,7 @@ import { openingPanel, openingTone, showOpening, skiedToday, stateLines } from '
 import { mmss, moodTone, visitorsPanel } from './ui/panels';
 import { WEATHER_ICON, deg, skyNow, weatherPanel, weatherTone } from './ui/weather';
 import { viewWord } from './sim/scenery';
+import { SIGHTS, isSight } from './sim/sights';
 import './ui/hud.css';
 
 const params = new URLSearchParams(location.search);
@@ -125,7 +131,8 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()
 
 async function boot(): Promise<void> {
   // ?gl=1 forces the WebGL2 path, which is also what browsers without WebGPU get
-  const renderer = new THREE.WebGPURenderer({ antialias: quality.msaa, powerPreference: 'high-performance', forceWebGL: params.get('gl') === '1' });
+  // (the scene is drawn into pictures of its own and reaches the canvas as one flat sheet: the canvas needs no depth)
+  const renderer = new THREE.WebGPURenderer({ antialias: quality.msaa, depth: params.get('depth') === '1', powerPreference: 'high-performance', forceWebGL: params.get('gl') === '1' });
   await renderer.init();
   renderer.setPixelRatio(Math.min(devicePixelRatio, quality.pixelRatio));
   renderer.setSize(innerWidth, innerHeight);
@@ -269,12 +276,26 @@ async function boot(): Promise<void> {
   const personMaterial = createPersonMaterial();
   const buildings = createBuildings(world, propMaterial);
   scene.add(buildings.mesh);
+  // the lamps, fences and fountain about them, and the smoke of their stoves
+  const yard = createVillageYard(world, propMaterial);
+  if (yard) scene.add(yard.mesh);
+  const smoke = createSmoke(world);
+  if (smoke) scene.add(smoke.mesh);
+  /** whether the resort has something of its own on a place in the village */
+  const taken = (x: number, z: number, r: number): boolean => {
+    const k = Math.round((z + world.size / 2) / world.cell) * world.grid + Math.round((x + world.size / 2) / world.cell);
+    // (people may walk where a drive or a path is; a fence may not stand there)
+    if (world.pisteCover[k] > 0.3 || (r > 0.5 && world.paved[k] > 0.55)) return true;
+    for (const b of resort.buildings) if (Math.hypot(b.x - x, b.z - z) < BUILDING_TYPES[b.kind].radius + r) return true;
+    for (const l of resort.lifts) for (const e of [l.base, l.top]) if (Math.hypot(e.x - x, e.z - z) < 14 + r) return true;
+    return false;
+  };
   // the signs and wares of the trades villagers take up in those houses
   const tradeSigns = createTradeSigns(world, propMaterial);
   scene.add(tradeSigns.mesh);
   const road = createRoad(world, propMaterial);
   if (road) scene.add(road.group);
-  const traffic = createTraffic(world, propMaterial);
+  const traffic = createTraffic(world);
   if (traffic) scene.add(traffic.group);
   const villagers = createVillagers(world, personMaterial);
   if (villagers) scene.add(villagers.group);
@@ -283,11 +304,14 @@ async function boot(): Promise<void> {
   const lifts = createLiftViews({
     material: propMaterial,
     riderMaterial: personMaterial,
-    seated: buildPerson('seated'),
-    standing: buildPerson('stand'),
+    seated: buildPerson('seated', false),
+    standing: buildPerson('stand', false),
+    seatedFine: buildPerson('seated'),
+    standingFine: buildPerson('stand'),
     seatedFar: buildPerson('seatedFar'),
     standingFar: buildPerson('far'),
     farAt: quality.guestDetail,
+    fineAt: quality.guestDetail * 0.17,
     groundAt: (x, z) => world.heightAt(x, z),
     stateOf: (id) => people.lifts.get(id),
   });
@@ -301,7 +325,31 @@ async function boot(): Promise<void> {
   scene.add(mapAids.mesh);
   terrain.setWind((x, z) => resort.wind.at(x, z));
   U.windDir.value.set(resort.wind.dirX, resort.wind.dirZ);
-  const guests = createGuests(world, people, personMaterial, { near: quality.guestDetail, cap: quality.guests });
+  // what skis, boards and boots leave in the snow
+  const tracks = createTracks(world);
+  scene.add(tracks.group);
+  const under = { deep: 0, run: -1 };
+  const guests = createGuests(world, people, personMaterial, { near: quality.guestDetail, cap: quality.guests }, {
+    tracks,
+    under(g) {
+      const run = g.edge?.kind === 'run' ? g.edge.run : null;
+      under.run = run ? run.id : -1;
+      if (run) {
+        // on a piste: deep where fresh snow lies on it, a scratch in what the snowcats have rolled; nothing where it is bare
+        const i = Math.min(run.count - 1, Math.floor(g.s / RUN_STEP));
+        under.deep = run.trail || run.use !== 'ski' || run.bare?.[i] ? 0 : 0.26 + 0.74 * Math.min(1, Math.max(0, run.powder - 1) / 7);
+      } else {
+        // beside them: as deep as it lies, and softer when it is new; in the village the lanes are trodden
+        const w = session.weather;
+        const near = Math.hypot(g.x - world.village.x, g.z - world.village.z) < world.village.r;
+        const cm = near ? 0 : resort.snow.depthAt(w, g.x, g.z);
+        under.deep = cm < 8 ? 0 : Math.min(1, 0.5 + cm / 120 + resort.snow.freshAt(w, g.x, g.z) / 25);
+      }
+      return under;
+    },
+  });
+  /** how each run lay when last looked at: a surface suddenly better is the snowcats' work */
+  const lay = new Map<number, number>();
   scene.add(guests.group);
   const overlays = createOverlays(world);
   overlays.setMarkers(resort.runs, propMaterial);
@@ -374,12 +422,27 @@ async function boot(): Promise<void> {
   /** the roads in to the car parks want drawing again; and the car park being placed, whose road is shown before it is built */
   let spursDirty = true;
   let runsStamp = 0;
+  /** the car parks in the order their roads were drawn */
+  let parkOrder: number[] = [];
+  /** the cars: when the car parks were last counted, how many came by each way in, who is near a road */
+  let gateAt = 0;
+  const gateIn = new Map<number, number>();
+  let carsBelow = 0;
+  const walkersBy: number[] = [];
   const planned: { plan: BuildingPlan | null; moving: number } = { plan: null, moving: -1 };
   let saveAt = 0;
   let windAt = 0;
   let undoDepth = resort.undoDepth;
   /** what is skied and what is walked has changed: the trails are drawn again */
   let usesDirty = false;
+  /** what the wind's and the snow's fields were last worked out for: the count of ground changes, and a sum over the felled forest */
+  let fieldsFor = '';
+  const fieldsOf = (): string => {
+    const c = world.cleared;
+    let h = 2166136261;
+    for (let i = 0; i < c.length; i++) if (c[i]) h = Math.imul(Math.imul(h ^ i, 16777619) ^ c[i], 16777619);
+    return groundGen + ':' + (h >>> 0);
+  };
   resort.on((e) => {
     if (e.kind === 'heights') {
       terrain.updateHeights(e.rect);
@@ -411,6 +474,8 @@ async function boot(): Promise<void> {
       terrain.updateLayers(layersDirty);
       forest.refresh(layersDirty);
       rocks.refresh(world);
+      const at = (k: number): number => k * world.cell - world.size / 2;
+      tracks.forget(at(layersDirty.i0) - 4, at(layersDirty.j0) - 4, at(layersDirty.i1) + 4, at(layersDirty.j1) + 4);
       layersDirty = null;
     }
     if (coverDirty) {
@@ -440,8 +505,11 @@ async function boot(): Promise<void> {
     if (spursDirty) {
       spursDirty = false;
       // (and the road to a car park that is being placed, drawn before it is paid for)
-      const list = resort.buildings.filter((b) => b.kind === 'parking' && b.id !== planned.moving).map((park) => ({ x: park.x, z: park.z, r: BUILDING_TYPES.parking.radius, line: park.drive?.line }));
-      if (planned.plan?.kind === 'parking' && planned.plan.drive) list.push({ x: planned.plan.x, z: planned.plan.z, r: BUILDING_TYPES.parking.radius, line: planned.plan.drive.line });
+      const parks = resort.buildings.filter((b) => b.kind === 'parking' && b.id !== planned.moving);
+      parkOrder = parks.map((b) => b.id);
+      gateAt = 0;
+      const list = parks.map((park) => ({ x: park.x, y: park.y, z: park.z, rot: park.rot, r: BUILDING_TYPES.parking.radius, line: park.drive?.line }));
+      if (planned.plan?.kind === 'parking' && planned.plan.drive) list.push({ x: planned.plan.x, y: planned.plan.y, z: planned.plan.z, rot: planned.plan.rot, r: BUILDING_TYPES.parking.radius, line: planned.plan.drive.line });
       road?.setSpurs(list, runsStamp);
     }
     // (rails and wires follow the ground: built again when it has been moved under them)
@@ -456,9 +524,15 @@ async function boot(): Promise<void> {
     if (windAt && performance.now() > windAt) {
       // felled forest and moved ground change where the wind gets in
       windAt = 0;
-      resort.wind.rebuild();
-      resort.snow.rebuild();
-      terrain.setWind((x, z) => resort.wind.at(x, z));
+      // (both are made of the ground's heights and of where forest stands, and of nothing else: a price or a
+      // switch leaves them as they were)
+      const made = fieldsOf();
+      if (made !== fieldsFor || !tune.fieldsOnChange) {
+        fieldsFor = made;
+        resort.wind.rebuild();
+        resort.snow.rebuild();
+        terrain.setWind((x, z) => resort.wind.at(x, z));
+      }
     }
     if (saveAt && performance.now() > saveAt) save();
   };
@@ -480,6 +554,7 @@ async function boot(): Promise<void> {
 
   const animals = createAnimals(world, scatter);
   scene.add(animals.group);
+  const afoot: { x: number; z: number; speed: number }[] = [];
   animals.setRested(restedSpots());
   const snowcats = createSnowcats(world, resort, session.grooming, propMaterial);
   scene.add(snowcats.group);
@@ -669,7 +744,11 @@ async function boot(): Promise<void> {
           // what the place makes of where it stands
           rows.push(['View', `${viewWord(b.view)}${b.sunset >= SUNSET_OPEN && b.view >= 0.3 ? ' · sunsets' : ''}`]);
           const looked = eco.sights.get(b.id);
+          const looking = eco.sightsToday.get(b.id);
+          if (looking) rows.push(['Came up on foot for the view', `${num(looking.n)} today`]);
           if (looked) rows.push(['Came up for the view yesterday', `${num(looked.n)} · ${euro(looked.income)}`]);
+          const sitting = people.sitting.get(b.id) ?? 0;
+          if (sitting) rows.push(['Sitting on for the sunset', num(sitting)]);
           const stayed = eco.sunsets.get(b.id);
           if (stayed) rows.push(['Stayed for the sunset', `${num(stayed.n)} · ${euro(stayed.income)}`]);
           const beds = b.supply !== 'road' ? DORM_BEDS[b.kind] : 0;
@@ -677,11 +756,17 @@ async function boot(): Promise<void> {
           if (beds) rows.push(['Slept here last night', slept ? `${slept.n} of ${beds} · ${euro(slept.income)}` : `0 of ${beds}`]);
           return rows;
         }
-        if (t.role === 'fun') {
+        if (t.role === 'fun' || (b.kind === 'reservoir' && (people.inSeason(b) || eco.visits.has(b.id)))) {
+          // who is there now and who has been: each of them walked up to it
+          const st = SIGHTS[b.kind];
+          const today = eco.visitsToday.get(b.id);
           const came = eco.visits.get(b.id);
+          const now = people.visiting.get(b.id) ?? 0;
           return [
-            ['Visitors yesterday', came ? num(came.n) : '–'],
-            ['Taken yesterday', came ? euro(came.income) : '–'],
+            [b.kind === 'reservoir' ? 'At the pond now' : 'There now', st ? `${now} of ${st.room}` : num(now)],
+            ['Visitors today', num(today?.n ?? 0)],
+            ...(t.spend > 0 ? ([['Taken today', euro(today?.income ?? 0)]] as [string, string][]) : []),
+            ['Yesterday', came ? (t.spend > 0 ? `${num(came.n)} · ${euro(came.income)}` : num(came.n)) : '–'],
             ...(b.kind === 'view' ? ([['View', viewWord(b.view)]] as [string, string][]) : []),
           ];
         }
@@ -1142,7 +1227,7 @@ async function boot(): Promise<void> {
         if (run && !run.trail) {
           const i = Resort.nearestOn(run, x, z).i;
           const on = resort.runDepth(run, i, (px, pz) => f.depthAt(w, px, pz));
-          const made = run.made >= 1 && resort.gunned(run, i) ? `, ${Math.round(run.made)} cm of it machine snow` : '';
+          const made = (run.made >= 1 && resort.gunned(run, i) ? `, ${Math.round(run.made)} cm of it machine snow` : '') + (run.kept >= 1 && resort.keptOn(run, i) ? `, ${Math.round(run.kept)} cm of it from the depot` : '');
           return `${run.name}: ${on < 1 ? 'bare' : `${Math.round(on)} cm on the piste`}${made}${run.bare?.[i] === 2 ? ' · bare: walked, with the skis carried' : run.bare?.[i] ? ' · roped off' : on < SNOW_MIN ? ' · too thin: roped off in the morning if it stays so' : on < SNOW_GOOD ? ' · thin' : ''} · ${deg(w.tempAt(world.heightAt(x, z)))}`;
         }
         return `${depth < 1 ? 'bare' : `${Math.round(depth)} cm of snow`}${fresh >= 2 ? `, ${Math.round(fresh)} cm of it fresh` : ''} · ${deg(w.tempAt(world.heightAt(x, z)))}${why ? ` · ${why}` : ''}`;
@@ -1179,6 +1264,13 @@ async function boot(): Promise<void> {
       note: () => wishNote(people.wishes, (id) => resort.lifts.find((l) => l.id === id)?.name ?? ''),
       at: (x, z) => wishAt(people.wishes, resort, x, z),
     },
+    depot: {
+      heap: (b) => session.heapWords(b),
+      ready: (b) => b.kind === 'depot' && !b.owner && b.heap !== false,
+      spread: (b) => {
+        session.spreadHeap(b, 'hand');
+      },
+    },
     insight: {
       aboard: (l) => people.lifts.get(l.id)?.riders ?? 0,
       houseNote(x, z) {
@@ -1214,6 +1306,7 @@ async function boot(): Promise<void> {
         const mixed = r.summerUse === 'both';
         const path = r.use !== 'ski';
         if (r.use === 'none' && !(people.runNow.get(r.id) ?? 0) && !(people.runToday.get(r.id) ?? 0)) return [['View along it', viewWord(r.scenery)]];
+        if (r.use === 'track') return [['Skiing it now', num(people.runNow.get(r.id) ?? 0)], ['Skiers today', num(people.nordicToday)], ['View along it', viewWord(r.scenery)]];
         return [
           [path ? (ride ? 'Riding it now' : mixed ? 'On it now' : 'Walking it now') : 'Skiing it now', num(people.runNow.get(r.id) ?? 0)],
           [path ? (ride ? 'Riders today' : mixed ? 'Walkers and riders today' : 'Walkers today') : 'Descents today', num(people.runToday.get(r.id) ?? 0)],
@@ -1274,6 +1367,8 @@ async function boot(): Promise<void> {
         return out;
       },
       buildingNotes(b) {
+        // something to see or do that nobody can walk up to: nobody is counted there, and why
+        if (isSight(b) && b.open && b.idle && people.inSeason(b)) return ['Nobody can get to it, so nobody comes: only people who walk up to its door are counted. It needs a run or a path passing within about 90 m, a lift station within 180 m, or to stand within 480 m of where people arrive.'];
         if (b.kind !== 'parking' || !b.open) return [];
         const gi = people.ways.findIndex((w) => w.building === b);
         if (gi < 0 || people.gateLeads(gi)) return [];
@@ -1354,13 +1449,30 @@ async function boot(): Promise<void> {
     renderer.setSize(innerWidth, innerHeight);
   });
 
-  const game = { renderer, scene, camera, controls, env, world, scatter, resort, builder, overlays, lifts, lodges, economy: eco, terrain, forest, mapAids, post, state, animals, session, clock, people, guests, hud, setView, shot, THREE, U, frames: 0, fps: 0, res: null as unknown, precip: null as unknown, sound, music, help, snowcats, snowguns, tune };
+  const game = { renderer, scene, camera, controls, env, world, scatter, resort, builder, overlays, lifts, lodges, economy: eco, terrain, forest, mapAids, post, state, animals, session, clock, people, guests, traffic, road, tracks, hud, setView, shot, THREE, U, frames: 0, fps: 0, res: null as unknown, precip: null as unknown, sound, music, help, snowcats, snowguns, tune };
   (window as unknown as { game: typeof game }).game = game;
 
   // Adaptive resolution: when frames run late, draw fewer pixels (down to a floor) instead of
   // stuttering; when there is headroom, creep back up to the tier's ceiling. `?res=fixed` pins it.
-  const maxRatio = Math.min(devicePixelRatio, quality.pixelRatio);
-  const minRatio = Math.min(maxRatio, Math.max(0.75, maxRatio * 0.5));
+  // A Mac in a scaled display mode has the page draw more points than its screen has (2940 across for a
+  // panel of 2560), and shrinks the result. `?panel=1` draws the screen's own count instead; P flips between
+  // the two, for judging them by eye. Off unless asked for: it softens the finest detail a little.
+  // (A page is not told what its screen is made of: the panel is guessed from how many points across the
+  // system has pages draw, for Apple's notebooks in their usual scaled modes; where two share a count, the
+  // larger panel. A browser's zoom changes what it reports: one keeps the points across, another the width.)
+  const PANELS: Record<number, number> = { 2940: 2560, 2880: 2560, 3420: 2880, 3360: 2880, 3584: 3072 };
+  // (asked again at each use: a window can be moved to another screen)
+  let acrossAsked = 0;
+  let panelWide = 0;
+  const lookAtScreen = (): void => {
+    acrossAsked = [Math.round(screen.width * devicePixelRatio), screen.width * 2].find((w) => PANELS[w]) ?? 0;
+    panelWide = /Mac/.test(navigator.platform) && devicePixelRatio >= 1.5 ? (PANELS[acrossAsked] ?? 0) : 0;
+  };
+  lookAtScreen();
+  let panel = params.get('panel') === '1' && panelWide > 0;
+  const ratioAsked = (): number => Math.min(panel && panelWide ? (devicePixelRatio * panelWide) / acrossAsked : devicePixelRatio, quality.pixelRatio);
+  let maxRatio = ratioAsked();
+  let minRatio = Math.min(maxRatio, Math.max(0.75, maxRatio * 0.5));
   const res = { ratio: maxRatio, adaptive: params.get('res') !== 'fixed', winT: 0, winN: 0, wait: 3, backoff: 4, sinceRaise: 99 };
   const setRatio = (r: number) => {
     res.ratio = r;
@@ -1394,6 +1506,32 @@ async function boot(): Promise<void> {
   };
 
   game.res = res;
+  if (panel) setRatio(maxRatio);
+  /** which of the two is on the screen now, and what P does */
+  const panelSays = (): string =>
+    panel ? `Test mode ON: ${panelWide} points across, the screen's own (faster). Press P for the usual ${acrossAsked}.` : `Test mode OFF: the usual ${acrossAsked} points across. Press P to try ${panelWide} (faster).`;
+  /** on a screen that shows each point the game draws as one of its own, there is nothing to try */
+  const noPanelSays = (): string => `Nothing to test on this screen: the game already draws exactly its ${Math.round(screen.width * devicePixelRatio)} points across. The test is for a MacBook's own screen.`;
+  if (params.has('panel')) setTimeout(() => hud.news(panelWide ? panelSays() : noPanelSays()), 2500);
+  if (params.has('panel'))
+    addEventListener('keydown', (e) => {
+      if ((e.key !== 'p' && e.key !== 'P') || e.metaKey || e.ctrlKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      lookAtScreen();
+      if (!panelWide) {
+        if (panel) {
+          panel = false;
+          maxRatio = ratioAsked();
+          minRatio = Math.min(maxRatio, Math.max(0.75, maxRatio * 0.5));
+          setRatio(maxRatio);
+        }
+        return hud.news(noPanelSays());
+      }
+      panel = !panel;
+      maxRatio = ratioAsked();
+      minRatio = Math.min(maxRatio, Math.max(0.75, maxRatio * 0.5));
+      setRatio(maxRatio);
+      hud.news(panelSays());
+    });
   let last = performance.now();
   let acc = 0;
   let accN = 0;
@@ -1528,23 +1666,80 @@ async function boot(): Promise<void> {
     overlays.showParcels(builder.tool !== 'inspect' || performance.now() - councilSeen < 1200);
     applyResortChanges();
     lifts.update(dt, camera);
-    guests.update(dt, camera);
+    airWarmth.value = session.weather.tempAt(world.village.y);
+    guests.update(dt, camera, clock.speed > 0);
     {
       const race = session.manage.race;
-      raceView.update(race, race ? (resort.runs.find((r) => r.id === race.runId) ?? null) : null, clock.hour, dt);
+      raceView.update(race, race ? (resort.runs.find((r) => r.id === race.runId) ?? null) : null, clock.hour, dt, camera.position);
     }
     slides.update(dt, clock.day + clock.hour / 24);
     snowguns.update(dt, resort.runs, U.wind.value.x, U.wind.value.y);
-    animals.update(dt, seasonSmooth > 0.5);
+    {
+      // whoever is out of doors down there may frighten the chamois (those on a chair pass over them)
+      afoot.length = 0;
+      if (game.frames % 90 === 0) animals.setBuilt([...resort.buildings.map((b) => ({ x: b.x, z: b.z, r: BUILDING_TYPES[b.kind].radius })), ...resort.lifts.flatMap((l) => [l.base, l.top].map((e) => ({ x: e.x, z: e.z, r: 16 })))]);
+      for (const g of people.guests) if (g.pose !== POSE.inside && g.pose !== POSE.sit) afoot.push(g);
+      const snows = session.weather.tempAt(world.treeline) < 1 ? fallShown : 0;
+      animals.update(tick.dt, seasonSmooth > 0.5, clock.hour, afoot, snows * tick.dt * 0.0011, camera.position);
+      if (game.frames % 20 === 0) {
+        for (const r of resort.runs) {
+          const was = lay.get(r.id) ?? r.surface;
+          // (-1: not skied, and its tracks gone)
+          const is = r.use === 'ski' ? r.surface : -1;
+          if (is < 0 ? was >= 0 : was >= 0 && is > was + 0.004) tracks.wipe(r.id, is < 0 ? 1 : (is - was) / Math.max(0.004, 1 - was));
+          lay.set(r.id, is);
+        }
+      }
+      tracks.update(snows * tick.dt * 0.0011, tick.dt / SECONDS_PER_HOUR, seasonSmooth <= 0.5);
+    }
     // wings go up between mid-morning and late afternoon, under a sky with room in it, in little wind and nothing falling
-    gliders.update(clock.speed > 0 ? dt * (1 + 0.5 * clock.speed) : 0, clock.hour > 9.6 && clock.hour < 16.6 && state.cloud < 0.72 && state.wind < 0.4 && fallShown < 0.08);
-    rides.update(clock.speed > 0 ? dt * (1 + 0.5 * clock.speed) : 0, clock.hour > 9.2 && clock.hour < 17.3, seasonSmooth > 0.5);
+    // (a wing takes off, a sled sets out, for each visitor who has really gone in: nothing goes round empty)
+    const visited = (id: number): number => people.visitedToday.get(id) ?? 0;
+    gliders.update(clock.speed > 0 ? dt * (1 + 0.5 * clock.speed) : 0, clock.hour > 9.6 && clock.hour < 17.6 && state.cloud < 0.72 && state.wind < 0.4 && fallShown < 0.08, visited);
+    rides.update(clock.speed > 0 ? dt * (1 + 0.5 * clock.speed) : 0, visited);
     tradeSigns.sync(session.village.trades, seasonSmooth <= 0.5);
     snowcats.update(dt, clock.hour, clock.winter, clock.speed > 0);
-    // cars on the valley road, and left along it below the village: as many as there are day visitors about
-    traffic?.update(tick.dt, clock.hour, Math.max(0, people.guests.length - eco.lodged) / Math.max(1, parkingPlaces(resort)), people.expected / 1000, people.busLine ? people.buses : undefined);
+    // cars on the valley road and in the car parks: as many stand there as there are day visitors about
+    if (traffic) {
+      gateAt -= dt;
+      if (gateAt <= 0) {
+        gateAt = 1;
+        // who is here today and came by car, by the way in they left it at
+        gateIn.clear();
+        for (const g of people.guests) if (g.came === 'car') gateIn.set(g.gateId, (gateIn.get(g.gateId) ?? 0) + 1);
+        carsBelow = 0;
+        const lots: Lot[] = [];
+        for (const w of resort.waysIn()) {
+          // (a drawn place stands for many: a third full is shown as half, full only as full)
+          const full = Math.min(1, (gateIn.get(w.id) ?? 0) / Math.max(1, w.places)) ** 0.6;
+          const line = w.building ? road?.lines[parkOrder.indexOf(w.building.id)] : null;
+          if (w.building && line) lots.push({ x: w.building.x, y: w.building.y, z: w.building.z, rot: w.building.rot, line, full });
+          else if (!w.building) carsBelow = full;
+        }
+        traffic.setLots(lots);
+        traffic.setStops(people.busLine ? people.busLine.stops.map((b) => b.s) : []);
+      }
+      walkersBy.length = 0;
+      for (const g of people.guests) {
+        if (g.pose === POSE.inside || g.pose === POSE.sit || !traffic.nearRoad(g.x, g.z)) continue;
+        const v = Math.min(9, g.speed) * 1.4;
+        walkersBy.push(g.x, g.z, g.x + g.hx * v, g.z + g.hz * v);
+      }
+      if (villagers) for (const v of villagers.folk) if (v.indoors <= 0 && traffic.nearRoad(v.x, v.z)) walkersBy.push(v.x, v.z, v.x + Math.sin(v.heading) * 1.8, v.z + Math.cos(v.heading) * 1.8);
+      const cold = wx.tempAt(world.village.y) < 0.8;
+      const falls = skyByHand ? 0 : fallShown;
+      traffic.update(tick.dt, clock.hour, carsBelow, people.busLine ? people.buses : undefined, walkersBy, cold ? falls : 0, camera);
+      // the road: white while it snows, ploughed within the hour after; wet from rain and in a thaw
+      const h = tick.dt / 480;
+      roadState.fresh.value = Math.max(0, Math.min(1, roadState.fresh.value + (cold ? falls * 1.6 : 0) * h - (falls > 0.02 && cold ? 0.35 : 1.1) * h));
+      const wetter = !cold && falls > 0.02 ? 1 : wx.tempAt(world.village.y) > 1.5 && seasonSmooth < 0.4 ? 0.5 : 0;
+      roadState.wet.value += (wetter - roadState.wet.value) * Math.min(1, h * (wetter > roadState.wet.value ? 6 : 1.2));
+    }
     // and the people who live there, about the lanes
-    villagers?.update(tick.dt, clock.hour, fallShown, camera);
+    villagers?.update(tick.dt, clock.hour, fallShown, camera, taken);
+    yard?.update(dt, taken);
+    // stoves burn in the cold half of the year, and hardest morning and evening
+    smoke?.update(clock.speed > 0 ? dt : 0, (1 - 0.8 * seasonSmooth) * (clock.hour > 5 && clock.hour < 23.5 ? 1 : 0.5), camera);
     // what falls past the camera is what falls on the ground being looked at: snow where it is
     // cold enough at that height, rain below
     const rainHere = Math.max(0, Math.min(1, (wx.tempAt(world.heightAt(controls.target.x, controls.target.z)) - 0.3) / 1));

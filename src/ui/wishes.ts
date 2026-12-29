@@ -19,6 +19,7 @@ export const AIM_HEX: Record<AimKind | 'rest', string> = {
   eat: '#ffb44d',
   village: '#d59cff',
   view: '#5fe0c8',
+  fun: '#ff8fb1',
   home: '#b9c2d0',
   rest: '#77808f',
 };
@@ -28,6 +29,7 @@ export const AIM_WORD: Record<AimKind, string> = {
   eat: 'a table',
   village: 'the village on the mountain',
   view: 'a view',
+  fun: 'something to see or do',
   home: 'the way home',
 };
 

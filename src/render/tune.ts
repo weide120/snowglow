@@ -1,3 +1,5 @@
+import type { InstancedMesh } from 'three/webgpu';
+
 /**
  * The savings that leave the near picture alone, each with a switch. All on in the game. A
  * measuring page (tools/perf/probe.js) turns one off to show what it saves and that the picture
@@ -28,4 +30,28 @@ export const tune = {
   shaftSkip: true,
   /** boulders are drawn square by square, a square out of the picture not at all, and from far off only those that still cover a point of the picture */
   rocksFar: true,
+  /** the scene's four samples a point are thrown away once they are merged into one: nothing reads them after that (read once, when the after-effects are built) */
+  leanStore: true,
+  /** the after-effects read a one-sample copy of the scene's depth, not the first of its four samples a point each time (read once, when they are built) */
+  depthCopy: true,
+  /** what cannot show is not sent to be drawn: avalanche blocks while no heap lies, a race's people while no race is run, a lift neither in the picture nor able to throw a shadow into it, a building out of the picture */
+  unseen: true,
+  /** tracks and prints go to the graphics card when a piece of them changed, not in every frame */
+  stillBuffers: true,
+  /** the wind's and the snow's lie of the land are worked out again only when ground or forest changed */
+  fieldsOnChange: true,
 };
+
+/**
+ * Marks what an instanced mesh draws for sending to the graphics card: the places in use, not all it has
+ * room for (six thousand places for fifty people). What lies beyond its count is never drawn.
+ */
+export function sendInstances(mesh: InstancedMesh): void {
+  if (mesh.count <= 0) return;
+  for (const a of [mesh.instanceMatrix, mesh.instanceColor]) {
+    if (!a) continue;
+    a.clearUpdateRanges();
+    if (tune.stillBuffers && mesh.count < a.count) a.addUpdateRange(0, mesh.count * a.itemSize);
+    a.needsUpdate = true;
+  }
+}

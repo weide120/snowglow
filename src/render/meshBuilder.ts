@@ -164,6 +164,21 @@ export class MeshBuilder {
     }
   }
 
+  /** A triangle of a rounded surface: with the normal each corner is to be shaded by. The winding follows them. */
+  smooth(a: V3, b: V3, c: V3, na: V3, nb: V3, nc: V3, ca: RGB, cb: RGB, cc: RGB, snow = 0, glow = 0): void {
+    const at = this.pos.length;
+    this.tri(a, b, c, ca, cb, cc, [na[0] + nb[0] + nc[0], na[1] + nb[1] + nc[1], na[2] + nb[2] + nc[2]], snow, snow, snow, glow);
+    // (tri may have turned b and c about to face outward)
+    const B = this.tx(b);
+    const turned = Math.abs(this.pos[at + 3] - B[0]) + Math.abs(this.pos[at + 4] - B[1]) + Math.abs(this.pos[at + 5] - B[2]) > 1e-6;
+    (turned ? [na, nc, nb] : [na, nb, nc]).forEach((n, i) => {
+      this.v.set(n[0], n[1], n[2]).transformDirection(this.m);
+      this.nor[at + i * 3] = this.v.x;
+      this.nor[at + i * 3 + 1] = this.v.y;
+      this.nor[at + i * 3 + 2] = this.v.z;
+    });
+  }
+
   /** Quad a-b-c-d (in order around the face), one colour. */
   quad(a: V3, b: V3, c: V3, d: V3, col: RGB, out: V3 | null, snow = 0, glow = 0): void {
     this.tri(a, b, c, col, col, col, out, snow, snow, snow, glow);

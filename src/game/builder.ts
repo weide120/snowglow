@@ -4,9 +4,10 @@ import { World } from '../gen/terrain';
 import { Overlays } from '../render/overlays';
 import { U } from '../render/shared';
 import { ADDONS, AddonId, LIFT_ORDER, LIFT_TYPES, LiftPace, LiftTypeId, PACES, PACE_ORDER, liftCapacity, liftNoun, ropeSpeed, runningRate, onSnow } from '../sim/liftTypes';
-import { Economy, PRICE_LEVEL, PRICE_NAMES } from '../sim/economy';
+import { Economy, PRICE_LEVEL, PRICE_NAMES, TRACK_PASS } from '../sim/economy';
 import { driveCharge } from '../sim/drive';
-import { BUILDING_GROUPS, BUILDING_TYPES, dormBedsOf, extraCost, hasExtra, seatsOf, serviceCost, spendFactor, wagesOf, BrushKind, Building, BuildingKind, BuildingPlan, CANNON_COST_PER_M, CANNON_TARGET, DIFFICULTIES, HELICOPTER_AFTER, HELICOPTER_COST, LIGHT_POWER_PER_M, EARTH_COST, GRADE_LIMITS, GradePlan, Lift, LiftMode, LiftPlan, PISTE_SNOW, PISTE_SNOW_AT, RUN_STEP, RUN_WIDTH_MAX, RUN_WIDTH_MIN, Resort, Run, RunLink, RunPlan, SNOW_COST, SNOW_GOOD, SNOW_MIN, WORKSHOP_SAVING, gradeClass, servesGuests, PARKING_MAIN, PARKING_MORE, runsInParts, sectionName, BIKE_FIT_PER_M, BIKE_UPKEEP_PER_M, PATH_UPKEEP_PER_M, SUMMER_USE_LABEL, SummerUse, TRAIL_LIMITS, PATH_CLEAR, RunRule, SKI_UNTIL, WINTER_PATH_PER_M } from '../sim/resort';
+import { boardFlat } from '../sim/network';
+import { BUILDING_GROUPS, BUILDING_TYPES, dormBedsOf, extraCost, hasExtra, seatsOf, serviceCost, spendFactor, wagesOf, BrushKind, Building, BuildingKind, BuildingPlan, CANNON_COST_PER_M, CANNON_TARGET, DIFFICULTIES, HELICOPTER_AFTER, HELICOPTER_COST, LIGHT_POWER_PER_M, EARTH_COST, GRADE_LIMITS, GradePlan, Lift, LiftMode, LiftPlan, PISTE_SNOW, PISTE_SNOW_AT, RUN_STEP, RUN_WIDTH_MAX, RUN_WIDTH_MIN, Resort, Run, RunLink, RunPlan, SNOW_COST, SNOW_GOOD, SNOW_MIN, WORKSHOP_SAVING, gradeClass, servesGuests, PARKING_MAIN, PARKING_MORE, runsInParts, sectionName, BIKE_FIT_PER_M, BIKE_UPKEEP_PER_M, PATH_UPKEEP_PER_M, SUMMER_USE_LABEL, SummerUse, TRACK_FROM, TRACK_LIMITS, TRACK_SET_PER_M, TRACK_SNOW, TRACK_STEEPEST, TRACK_UNTIL, TRAIL_LIMITS, PATH_CLEAR, RunRule, SKI_UNTIL, WINTER_PATH_PER_M, DEPOT_AT } from '../sim/resort';
 import { BASE_NEAR, DEPOT_REACH, DEPOT_SNOW, DEPOT_SUMMER, EXTRAS, ExtraId, GARAGE_PLACES, IGLOO_BUILDS, IGLOO_MELTS, LOCKER_FEE, MEETING_LESSONS, RESERVOIR_COST, RUN_FEATURES, RUN_FEATURE_ORDER, RunFeatureId, SERVED, STAFF_HOUSE, Service, extrasFor } from '../sim/extras';
 import { buyPrice } from '../sim/village';
 import { goneSince, ropedWord, snowNow } from '../sim/runwords';
@@ -53,6 +54,12 @@ export interface BuilderDeps {
     /** where a lift's riders go, as shares that add up to 100 % */
     liftGoing?(l: Lift): CardModel['going'];
     buildingNotes?(b: Building): string[];
+  };
+  /** a snow depot: how its heap stands, in a few words; whether it has one; and the owner's word to spread it now */
+  depot?: {
+    heap(b: Building): string;
+    ready(b: Building): boolean;
+    spread(b: Building): void;
   };
   /** the snow map: how things stand now, in a few sentences, and what lies at a place */
   snow?: {
@@ -154,12 +161,12 @@ export function createBuilder(d: BuilderDeps): Builder {
 
   let tool: ToolId = 'inspect';
   /** `trail`: the tool is laying a summer trail, not a piste, and `use` is what the trail is for */
-  const run = { points: [] as number[], width: 40, smooth: false, bench: false, trail: false, use: 'walk' as SummerUse };
+  const run = { points: [] as number[], width: 40, smooth: false, bench: false, trail: false, track: false, use: 'walk' as SummerUse };
   /** everything a trail can join: the pistes and the other trails */
   const allPaths = (): Run[] => [...resort.runs, ...resort.trails];
   /** a trail's steepness as the card's strip draws it: in the colours of a path's grades, not a piste's */
   const trailStrip = (p: RunPlan): Float32Array => {
-    const [a, b, c] = TRAIL_LIMITS;
+    const [a, b, c] = p.track ? TRACK_LIMITS : TRAIL_LIMITS;
     const [A, Bq, C] = GRADE_LIMITS;
     return Float32Array.from(p.steep, (v) => (v < a ? (v / a) * A : v < b ? A + ((v - a) / (b - a)) * (Bq - A) : v < c ? Bq + ((v - b) / (c - b)) * (C - Bq) : C + (v - c)));
   };
@@ -388,7 +395,8 @@ export function createBuilder(d: BuilderDeps): Builder {
     onControl(id, value) {
       if (id === 'width') run.width = Number(value);
       else if (id === 'runKind') {
-        run.trail = value === 'trail';
+        run.trail = value !== 'run';
+        run.track = value === 'track';
         run.points.length = 0;
       } else if (id === 'trailUse') run.use = value === 'bike' || value === 'both' ? value : 'walk';
       else if (id === 'summerUse' && selected?.kind === 'run') {
@@ -498,6 +506,7 @@ export function createBuilder(d: BuilderDeps): Builder {
       else if (id === 'open' && selected?.kind === 'building') resort.setBuilding(selected.id, { open: value === 'on' });
       else if (id === 'prices' && selected?.kind === 'building') resort.setBuilding(selected.id, { price: Number(value) });
       else if (id === 'blastFrom') resort.avalanches.threshold = Math.min(4, Math.max(2, Number(value)));
+      else if (id === 'depotAt') resort.setRules({ depot: Number(value) });
       dirty = true;
     },
     onAction(id) {
@@ -519,6 +528,11 @@ export function createBuilder(d: BuilderDeps): Builder {
         dirty = true;
       } else if (id === 'cancel') cancel();
       else if (id === 'demolish') demolish();
+      else if (id === 'spread' && selected?.kind === 'building') {
+        const b = resort.buildings.find((x) => x.id === selected!.id);
+        if (b) d.depot?.spread(b);
+        dirty = true;
+      }
       else if (id === 'buyout' && selected?.kind === 'building') {
         const b = resort.buildings.find((x) => x.id === selected!.id);
         const price = b ? buyPrice(b) : 0;
@@ -891,18 +905,19 @@ export function createBuilder(d: BuilderDeps): Builder {
       return;
     }
     if (run.trail) {
-      const tp = resort.planTrail(run.points);
+      const tp = resort.planTrail(run.points, run.track);
       if (tp.issues.length) {
         ui.toast(tp.issues[0]);
         return;
       }
-      // (a trail made for bikes is shaped for them as it is cut)
-      const fit = run.use === 'walk' ? 0 : Math.max(500, Math.round((tp.length * BIKE_FIT_PER_M) / 100) * 100);
+      // (a trail made for bikes is shaped for them as it is cut; a cross-country track is a footpath when the snow has gone)
+      const use: SummerUse = run.track ? 'walk' : run.use;
+      const fit = use === 'walk' ? 0 : Math.max(500, Math.round((tp.length * BIKE_FIT_PER_M) / 100) * 100);
       if (!afford(tp.cost + fit)) return;
-      const made = resort.addTrail(tp, { use: run.use });
+      const made = resort.addTrail(tp, { use });
       charge(tp.cost + fit);
       const met = [...new Set(resort.linksOf(made, made.id, allPaths()).map((l) => l.run.name))];
-      ui.toast(`${made.name} is open: a ${SUMMER_USE_LABEL[made.summerUse].toLowerCase()}, ${metres(made.length)}${met.length ? `, joined to ${met.join(' and ')}` : ''}${eco ? ` · ${money(tp.cost + fit)}` : ''}${resort.summer ? '' : '. It is walked in summer; in winter it lies under the snow'}`);
+      ui.toast(`${made.name} is open: a ${made.track ? 'cross-country track' : SUMMER_USE_LABEL[made.summerUse].toLowerCase()}, ${metres(made.length)}${met.length ? `, joined to ${met.join(' and ')}` : ''}${eco ? ` · ${money(tp.cost + fit)}` : ''}${resort.summer ? '' : '. It is walked in summer; in winter it lies under the snow'}`);
       clearPending();
       dirty = true;
       return;
@@ -1170,8 +1185,51 @@ export function createBuilder(d: BuilderDeps): Builder {
   ];
   const STATUS: Record<Lift['status'], string> = { running: 'Running', wind: 'Stopped by wind', closed: 'Switched off' };
 
-  const KIND_CONTROL = (): CardControl => ({ id: 'runKind', label: 'Lay', first: true, kind: 'choice', value: run.trail ? 'trail' : 'run', options: [{ value: 'run', label: 'A ski run' }, { value: 'trail', label: 'A summer trail' }] });
+  const KIND_CONTROL = (): CardControl => ({
+    id: 'runKind',
+    label: 'Lay',
+    first: true,
+    kind: 'choice',
+    value: run.track ? 'track' : run.trail ? 'trail' : 'run',
+    options: [
+      { value: 'run', label: 'Ski run' },
+      { value: 'trail', label: 'Trail', title: 'A summer trail: a footpath, a bike trail, or both' },
+      { value: 'track', label: 'Ski track', title: 'A cross-country track on gentle ground: tracks are set on it while snow lies there, and it is a footpath the rest of the year' },
+    ],
+  });
   const model = (): CardModel => {
+    if (tool === 'run' && run.track) {
+      const placed = run.points.length / 2;
+      const p = runPlan;
+      // out and back at a steady stride
+      const mins = p ? Math.round((p.length * 2) / 3 / 60) : 0;
+      const m: CardModel = {
+        title: 'New cross-country track',
+        hint: snapRun
+          ? `On ${snapRun.name}: click to join the track to it here. Hold Shift to place the point freely.`
+          : placed === 0
+            ? 'Click where the track starts: in the village, by a car park, or on another trail. Keep to gentle ground: the valley floor, a level meadow, a shelf along the hillside.'
+            : 'Keep clicking to shape the track: along the valley, round a meadow, past a hut. Double-click or press Enter to build it.',
+        stats: p
+          ? [['Length', metres(p.length)], [p.drop >= 0 ? 'Falls' : 'Climbs', metres(Math.abs(p.drop))], ['Steepest stretch', percent(p.maxGrade)], ['Out and back in about', `${mins} min`], ['Setting the tracks', `${money(p.length * TRACK_SET_PER_M)} a day`], ['Estimated cost', money(p.cost)]]
+          : [['Length', '–'], ['Climbs', '–'], ['Steepest stretch', '–'], ['Out and back in about', '–'], ['Setting the tracks', '–'], ['Estimated cost', '–']],
+        strip: p ? trailStrip(p) : undefined,
+        issues: p?.issues,
+        notes: p?.notes,
+        info: [
+          ...(p ? resort.linksOf(p, -1, allPaths()).map((l) => (l.kind === 'cross' ? `Crosses ${l.run.name}: people can turn onto it there` : `${l.kind === 'start' ? 'Starts' : 'Ends'} on ${l.run.name}`)).filter((t, i, all) => all.indexOf(t) === i) : []),
+          `A cross-country track: while ${TRACK_SNOW} cm of snow lie along it, two pairs of tracks are set in it each morning, and people come for it who never ride a lift. They buy a track pass (€ ${TRACK_PASS}), ski out along it and back, and stop at a hut that stands beside it. The longer it is, the more come; it is graded by its steepest stretch (up to ${Math.round(TRACK_LIMITS[0] * 100)} % easy, ${Math.round(TRACK_LIMITS[1] * 100)} % middling, ${Math.round(TRACK_LIMITS[2] * 100)} % hard), and may nowhere be steeper than ${Math.round(TRACK_STEEPEST * 100)} %. When the snow has gone it is a footpath.`,
+        ],
+        controls: [KIND_CONTROL()],
+        actions: [
+          { id: 'build', label: 'Build track', primary: true, disabled: placed < 2 },
+          { id: 'back', label: 'Undo point', disabled: placed === 0 },
+          { id: 'cancel', label: 'Cancel' },
+        ],
+      };
+      if (p) m.badge = p.cls;
+      return m;
+    }
     if (tool === 'run' && run.trail) {
       const placed = run.points.length / 2;
       const p = runPlan;
@@ -1319,7 +1377,7 @@ export function createBuilder(d: BuilderDeps): Builder {
         kinder: 'Click on a nearly level meadow by the village, a car park or the foot of a lift. A conveyor lift (the first kind in the lift tool) starting beside it makes it worth more.',
         meeting: `Click within ${BASE_NEAR} m of a lift station, or in the village.`,
         reservoir: 'Click on a level shelf or in a hollow, anywhere on your land: the pond is 50 m across.',
-        depot: `Click within ${DEPOT_REACH} m of the runs it is to feed, on ground that is not too steep.`,
+        depot: `Click within ${DEPOT_REACH} m of the runs it is to feed, on ground that is not too steep. Its snow lies on the stretches of run within that reach.`,
         staff: 'Click in or near the village, or by a valley station.',
         supply: 'Click by the valley road, within 250 m of the foot of a chairlift or gondola.',
         bridge: 'Click at the edge of a gully: it faces across the deepest hollow it can span from there (turn it yourself with [ and ]). The deck shown reaches to where the ground comes back up, 60 to 260 m away, and the hollow has to be deep for its width.',
@@ -1436,29 +1494,48 @@ export function createBuilder(d: BuilderDeps): Builder {
         const perDay = r.length * (r.summerUse === 'walk' ? PATH_UPKEEP_PER_M : BIKE_UPKEEP_PER_M);
         const rolled = r.length * WINTER_PATH_PER_M;
         const snowy = r.white >= PATH_CLEAR;
+        const setting = r.length * TRACK_SET_PER_M;
+        if (r.track)
+          info.push(
+            `A cross-country track: on a morning when ${TRACK_SNOW} cm of snow lie along ${Math.round(TRACK_FROM * 100)} % of it, two pairs of tracks are set in it, for about ${money(setting)} a day, and people come to ski it for a track pass of € ${TRACK_PASS}. They ride no lift: they ski out along it and back, and stop at a hut beside it. It is given up again when less than ${Math.round(TRACK_UNTIL * 100)} % of it has the snow.${r.rule === 'path' ? ' Kept as a footpath, as it is now, no tracks are set: switch it back to "By rule" for them.' : ''}`,
+          );
         // when it is open: by the snow on it, or kept open through the winter, or not at all
         info.push(
           r.rule === 'path'
             ? `Kept open in snow: a track is rolled along it each morning that snow lies on it, for about ${money(rolled)} a day, and people walk it in winter too.${r.summerUse === 'walk' ? '' : ' Bikes stay away while it is white.'}`
             : `Open when clear of snow: it rests while snow lies on more than ${Math.round(PATH_CLEAR * 100)}% of it, and opens by itself on the morning that has gone. Kept open in snow, a track is rolled along it for about ${money(rolled)} a day.`,
         );
-        const today = r.closed ? 'Shut by you' : r.use !== 'path' ? `Under the snow · ${Math.round(r.white * 100)}% of it white` : snowy ? 'Open · a track rolled in the snow' : 'Open';
+        const today = r.closed
+          ? 'Shut by you'
+          : r.use === 'track'
+            ? 'Open · tracks set this morning'
+            : r.use !== 'path'
+              ? r.track
+                ? `Too little snow for tracks · ${Math.round((r.trackReady ?? 0) * 100)}% of it has ${TRACK_SNOW} cm`
+                : `Under the snow · ${Math.round(r.white * 100)}% of it white`
+              : snowy
+                ? 'Open · a track rolled in the snow'
+                : r.track
+                  ? 'Open · a footpath until the snow comes'
+                  : 'Open';
         return {
           title: r.name,
           badge: r.cls,
           strip: trailStrip(r),
-          hint: use === 'walk' ? 'Footpath' : use === 'bike' ? 'Bike trail' : 'Trail for walkers and bikes',
+          hint: r.track ? 'Cross-country track' : use === 'walk' ? 'Footpath' : use === 'bike' ? 'Bike trail' : 'Trail for walkers and bikes',
           state: { tint: STATE_HEX[runState(r, resort).key], text: today },
           main: 'runRule',
-          keys: ['Walking it now', 'Riding it now', 'On it now', 'Walkers today', 'Riders today', 'Walkers and riders today', 'Length', 'Climbs', 'Falls', 'Steepest stretch'],
+          keys: ['Skiing it now', 'Skiers today', 'Walking it now', 'Riding it now', 'On it now', 'Walkers today', 'Riders today', 'Walkers and riders today', 'Length', 'Climbs', 'Falls', 'Steepest stretch'],
           stats: [...(d.insight?.run(r) ?? []), ['Length', metres(r.length)], [r.drop >= 0 ? 'Falls' : 'Climbs', metres(Math.abs(r.drop))], ['Steepest stretch', percent(r.maxGrade)], ['Upkeep while open', `${money(perDay + (r.rule === 'path' && snowy ? rolled : 0))} a day`]],
           issues: r.closed ? ['Shut by you: nobody is sent along it and it is not tended. Anyone on it walks on to its end. Open it again below.'] : [],
           // (a view at its end is a good thing to know, not something to see to: it is told under About)
           notes: d.insight?.runNotes?.(r) ?? [],
           facts: [...r.notes.filter((t) => !/touches nothing/.test(t)).map((t) => `${t}.`), ...info],
           controls: [
-            { id: 'runRule', label: 'Open', kind: 'choice', value: r.closed ? 'shut' : r.rule === 'path' ? 'path' : 'auto', options: [{ value: 'auto', label: 'By rule', title: 'Open when it is clear of snow' }, { value: 'path', label: 'Open', title: 'In snow too: a track is rolled, at a cost by the day' }, { value: 'shut', label: 'Shut', title: 'Nobody is sent along it' }] },
-            { id: 'summerUse', label: 'For', kind: 'choice', value: use, options: [{ value: 'walk', label: 'Walkers' }, { value: 'bike', label: 'Bikes' }, { value: 'both', label: 'Both' }] },
+            r.track
+              ? { id: 'runRule', label: 'Open', kind: 'choice', value: r.closed ? 'shut' : r.rule === 'path' ? 'path' : 'auto', options: [{ value: 'auto', label: 'By rule', title: `Tracks are set when ${TRACK_SNOW} cm of snow lie along it; a footpath when it is clear` }, { value: 'path', label: 'Footpath', title: 'A footpath whatever lies on it: rolled for walkers in snow, and no tracks are set' }, { value: 'shut', label: 'Shut', title: 'Nobody is sent along it' }] }
+              : { id: 'runRule', label: 'Open', kind: 'choice', value: r.closed ? 'shut' : r.rule === 'path' ? 'path' : 'auto', options: [{ value: 'auto', label: 'By rule', title: 'Open when it is clear of snow' }, { value: 'path', label: 'Open', title: 'In snow too: a track is rolled, at a cost by the day' }, { value: 'shut', label: 'Shut', title: 'Nobody is sent along it' }] },
+            { id: 'summerUse', label: r.track ? 'In summer' : 'For', kind: 'choice', value: use, options: [{ value: 'walk', label: 'Walkers' }, { value: 'bike', label: 'Bikes' }, { value: 'both', label: 'Both' }] },
           ],
           actions: [...(bikes ? ([{ id: 'staged', label: `Shape it for bikes · ${money(resort.bikeFitCost(r))}`, primary: true }, { id: 'unstage', label: 'Not now' }] as CardAction[]) : []), { id: 'demolish', label: 'Remove trail', danger: true }],
         };
@@ -1478,6 +1555,10 @@ export function createBuilder(d: BuilderDeps): Builder {
           }
         }
         const snow = r.surface >= 0.85 ? 'freshly groomed' : r.surface >= 0.6 ? 'good' : r.surface >= 0.35 ? 'chopped up' : 'moguls';
+        {
+          const level = boardFlat(r);
+          if (level >= 40) info.push(`${metres(level)} of it are too level for a snowboard to glide over: people on boards push along there with one foot out, and take another way where there is one.`);
+        }
         if (!r.groom) info.push('Left ungroomed: it costs nothing, strong skiers like the bumps and the powder after a snowfall, beginners suffer.');
         else if (r.groomAt < 1) info.push(`Groomed by need: the snowcats come only once the surface has worn under ${Math.round(r.groomAt * 100)}%, or when fresh snow lies on it. Now ${Math.round(r.surface * 100)}%.`);
         // (what there is to say about something being bought just now: shown by its button, not folded away)
@@ -1504,7 +1585,7 @@ export function createBuilder(d: BuilderDeps): Builder {
           if (r.shutLength >= r.length * 0.85)
             issues.push(`Roped off from top to bottom: there is too little snow on ${sn.where || 'part of it'}, and no other run or lift joins it past that${sn.share > 0.05 ? `, so the ${Math.round(sn.share * 100)}% of it that has the snow cannot be reached` : ''}.${gunFix} Set to Open, people ski what has the snow and walk the bare part with their skis.`);
           else if (r.shutLength > 0) issues.push(`Skied in part: ${ropedWord(r)} is roped off, for too little snow on ${sn.where || 'it'}.${gunFix} Set to Open, people walk the bare part with their skis.`);
-          else if (goneSince(r) > 0) issues.push(`The snow has gone from ${sn.where} since this morning: ${Math.round(sn.share * 100)}% of the run has enough left. People still come down it today; the rope goes up at seven tomorrow.${gunFix}`);
+          else if (goneSince(r) > 0) issues.push(`The snow has gone from ${sn.where} since this morning: ${Math.round(sn.share * 100)}% of the run has enough left. It is closed at the next full hour while the lifts run; whoever is above it still comes down.${gunFix}`);
         }
         // thin cover is seen on the piste and felt by the people on it: say what it does and where it ends
         const skied = r.use === 'ski';
@@ -1546,6 +1627,7 @@ export function createBuilder(d: BuilderDeps): Builder {
           ['Snow at its thinnest', `${cm(r.snow)} · ${thinAt}${r.shutLength <= 0 && r.thin > 0.3 ? ' · thin' : ''}`],
           ['Snow on average', cm(r.snowMean)],
           ...(r.made >= 1 ? ([['Machine snow', `${Math.round(r.made)} cm ${wholeGun ? 'along the whole run' : `between ${metres(r.gunFrom)} and ${metres(r.gunTo)} from the top`}`]] as [string, string][]) : []),
+          ...(r.kept >= 1 ? ([['Snow from the depot', `${Math.round(r.kept)} cm ${r.keptFrom < 1 && r.keptTo > r.length - 1 ? 'along the whole run' : `between ${metres(r.keptFrom)} and ${metres(r.keptTo)} from the top`}`]] as [string, string][]) : []),
         ];
         if (gunPlan && gunPlan.id !== r.id) gunPlan = null;
         const st = stretchOf(r);
@@ -1817,7 +1899,7 @@ export function createBuilder(d: BuilderDeps): Builder {
             : t.role === 'fun'
               ? [...seen, ['Room for', `${t.places} a day`], [b.kind === 'view' ? 'Ride and entry' : 'Entry', t.spend > 0 ? `€ ${price.toFixed(0)}` : 'free'], ['Wages a day', money(wage)], ['Fills your beds', `+${Math.round((t.draw ?? 0) * 100)}%`]]
               : b.kind === 'tickets' || b.kind === 'meeting' || b.kind === 'staff' || b.kind === 'supply' || b.kind === 'reservoir' || b.kind === 'depot'
-                ? [...seen, ...(b.kind === 'depot' ? ([['Under cover in summer', `${money(DEPOT_SUMMER)} a day`]] as [string, string][]) : wage > 0 ? ([['Wages a day', money(wage)]] as [string, string][]) : []), ['Upkeep a day', money(b.cost * 0.0006)]]
+                ? [...seen, ...(b.kind === 'depot' ? ([['The heap', d.depot?.heap(b) ?? ''], ...resort.depotCover(b.x, b.z).map((c): [string, string] => [c.run.name, c.run.rule === 'path' ? 'kept as a path: left alone' : c.whole ? `all ${metres(c.run.length)} of it` : `${metres(c.to - c.from)} of ${metres(c.run.length)}`]), ['Under its cover', `${money(DEPOT_SUMMER)} a day`]] as [string, string][]) : wage > 0 ? ([['Wages a day', money(wage)]] as [string, string][]) : []), ['Upkeep a day', money(b.cost * 0.0006)]]
               : b.kind === 'parking'
                 ? [['Room for', `${resort.waysIn()[0].building === b ? PARKING_MAIN : PARKING_MORE} day visitors`], ...seen, ['Wages a day', money(t.staffPerDay)], ...(b.drive && b.drive.length > 160 ? ([['Road in', metres(b.drive.length)]] as [string, string][]) : []), ['Upkeep a day', money(b.cost * 0.0006)]]
               : b.kind === 'patrol'
@@ -1829,26 +1911,26 @@ export function createBuilder(d: BuilderDeps): Builder {
                     : [['Lift upkeep', `${money((eco?.liftUpkeep ?? 0) * (resort.hasWorkshop ? 1 - WORKSHOP_SAVING : 1))} a day`], ['Saved', `${money(b.open ? (eco?.liftUpkeep ?? 0) * WORKSHOP_SAVING : 0)} a day`], ['Wages a day', money(t.staffPerDay)]];
         const info: Partial<Record<BuildingKind, string>> = {
           apres: 'People on their way home stop for a drink if they pass it. It does best where the busiest runs end.',
-          rink: 'Open while there is ice: in winter. Guests in your beds skate, and a few day visitors.',
-          spa: 'Guests in your beds come in, some day visitors, and on days of bad weather many who would have skied. Open all year.',
-          view: 'Sightseers ride up for it in winter if its lift is running; in summer it brings more walkers.',
-          lido: 'Open from the first day of summer to the last. The warmer and brighter the day, the fuller the beach; the guests in your beds come whatever the day is like. In winter it is shut and costs only its upkeep.',
-          ropes: 'Open in summer. Families come for a morning: day visitors, and more of those who stay the night. In winter it is shut and costs only its upkeep.',
-          coaster: 'Runs all year, fullest in summer. About one summer visitor in nine takes a ride, and three in ten of the guests in your beds.',
-          zip: 'Runs all year, busiest in summer. A dear minute, and people queue for it.',
-          ferrata: 'Open in summer, for the sure-footed: few come, and it costs little to keep. In winter it is shut.',
-          launch: 'Passengers fly on fine days with little wind, while the lift beside it runs: a few a day, at a price. When they fly, the wings are seen from all over the valley.',
+          rink: 'Open while there is ice: in winter. Whoever skates has walked past its door: people on foot, guests in your beds most of all, and skiers when their day is done. It earns where they pass.',
+          spa: 'Open all year. People come in as they pass its door: guests in your beds most of all, skiers when their day is done, and more of everyone in rain and bitter cold.',
+          view: 'People step out on it from the station, the run or the path beside it: on a skiing day those who rode up on foot to look (a chairlift or gondola has to lead there), in summer the walkers, and a few skiers. The wider the view and the clearer the day, the more step out.',
+          lido: 'Open from the first day of summer to the last. Walkers who pass it stop for a swim, guests in your beds most of all; the brighter the day, the fuller the beach. In winter it is shut and costs only its upkeep.',
+          ropes: 'Open in summer. People on foot who pass its hut go in for a morning, and more of those who stay the night. In winter it is shut and costs only its upkeep.',
+          coaster: 'Runs all year, fullest in summer. Of the people on foot who pass it about one in seven takes a ride, more of the guests in your beds, and a few skiers. A sled sets off only with someone in it.',
+          zip: 'Runs all year, busiest in summer. A dear minute for some of those who pass its tower; nobody is on the wire while nobody has come.',
+          ferrata: 'Open in summer, for the sure-footed among the walkers who pass its foot: few come, and it costs little to keep. In winter it is shut.',
+          launch: 'Passengers fly on fine days with little wind: a few of the people who pass the ramp, at a price. Every wing in the air is someone who paid to fly, and it is seen from all over the valley.',
           patrol: `Someone hurt waits for the patrol where they fell. From here it skis down in minutes; from the village it has to climb. After ${HELICOPTER_AFTER} minutes a helicopter is called, which costs ${money(HELICOPTER_COST)} and is talked about.`,
           garage: 'Runs more than a kilometre from the village or a garage cost the snowcats part of the night in driving: up to twice the work four kilometres out.',
           tickets: `People who start the day within a walk of it are in a better mood for it, and about one in six takes a locker at € ${LOCKER_FEE}. One hall serves one way in.`,
-          kinder: `Open in winter. Families among the day's visitors bring their children, and more of those who stay the night. A tenth more beginners come to the resort for it; with a conveyor lift starting within ${BASE_NEAR} m, a sixth more.`,
+          kinder: `Open in winter. Families who pass its gate bring their children: beginners most of all, and more of those who stay the night. A tenth more beginners come to the resort for it; with a conveyor lift starting within ${BASE_NEAR} m, a sixth more.`,
           meeting: `While the ski school is open it sells about ${Math.round(MEETING_LESSONS * 100)} % more lessons. One meeting place is enough.`,
-          reservoir: `The cannons' snow costs ${Math.round((1 - RESERVOIR_COST) * 100)} % less and comes a quarter faster, on every run. In summer it is a bathing pond: a few come up to swim on a warm day.`,
-          depot: `When winter begins, every run within ${DEPOT_REACH} m starts with ${DEPOT_SNOW} cm of saved snow under whatever falls. Through the summer the heap is kept under cover.`,
+          reservoir: `The cannons' snow costs ${Math.round((1 - RESERVOIR_COST) * 100)} % less and comes a quarter faster, on every run. In summer it is a bathing pond: on a bright day a few of the walkers who pass it swim.`,
+          depot: `Its heap is spread by snowcat on the stretch of every run within ${DEPOT_REACH} m: ${DEPOT_SNOW} cm of hard-packed snow, with cannons there or without. By rule that happens on a freezing morning in autumn (how many it waits for is yours to say, here or under Open and shut), on the first morning of winter if the frost has not come, or only on your word. A run that lies wholly within reach can then be skied on a green mountain; one that reaches further needs snow of its own on the rest. Spread while it is warm, the snow goes within days. The next heap is built when the winter ends.`,
           staff: `Every wage in the resort is ${Math.round((1 - STAFF_HOUSE) * 100)} % lower while it is open: lift crews, huts, hotels, the office. A second one saves nothing more.`,
           supply: 'Goods for the houses up the mountain go up in full loads: by lift for half the cost of bringing them, by snowcat for two thirds, by helicopter for three quarters.',
-          bridge: 'People walk out on it for the drop under their feet: summer visitors most of all, and in winter those a lift brings near. The deeper the gully, the more come.',
-          chapel: 'Nobody pays. Walkers make it the aim of a summer day, it brings a few more of them, and the beds fill a little better for a place with a chapel on its summit.',
+          bridge: 'People walk out on it for the drop under their feet: walkers who pass it most of all, in winter those who rode up on foot to look, and a few skiers. The deeper the gully, the more come.',
+          chapel: 'Nobody pays. Walkers who pass it stop, it brings a few more of them to the resort, and the beds fill a little better for a place with a chapel on its summit.',
           igloo: 'Sixteen beds at a high price, in winter. It stands while the snow lies deep; a thaw takes it, and it is built again, at a cost, when the snow and the frost are back.',
           workshop: 'One workshop serves every lift. A second one saves nothing more.',
           parking:
@@ -1887,11 +1969,13 @@ export function createBuilder(d: BuilderDeps): Builder {
                 const on = adding?.extra === x ? adding.on : hasExtra(b, x);
                 return { id: `extra:${x}`, label: EXTRAS[x].name, group: 'Fit it out', kind: 'choice', value: on ? 'on' : 'none', options: hasExtra(b, x) ? [{ value: 'on', label: 'Added' }, { value: 'none', label: 'Take out' }] : [{ value: 'none', label: 'No' }, { value: 'on', label: `Add · ${money(extraCost(b.kind, x))}` }] };
               }),
+            ...(b.kind === 'depot' ? ([{ id: 'depotAt', label: 'Spread the heap', group: 'Operate', kind: 'choice', value: String(resort.rules.depot), options: DEPOT_AT.map((n) => ({ value: String(n), label: n > 0 ? `${n} frost${n === 1 ? '' : 's'}` : n === 0 ? 'Winter' : 'By hand', title: n > 0 ? `After ${n} freezing morning${n === 1 ? '' : 's'} at the heap, from the end of summer on` : n === 0 ? 'On the first morning of winter' : 'Only when you press "Spread the heap now"' })) }] as CardControl[]) : []),
             ...(b.kind === 'blast' ? ([{ id: 'blastFrom', label: 'Shoot from', group: 'Operate', kind: 'choice', value: String(resort.avalanches.threshold), options: [2, 3, 4].map((n) => ({ value: String(n), label: DANGER_WORDS[n][0].toUpperCase() + DANGER_WORDS[n].slice(1) })) }] as CardControl[]) : []),
           ],
           actions: [
             ...(adding ? [{ id: 'staged', label: adding.on ? `Add the ${EXTRAS[adding.extra].name.toLowerCase()} · ${money(extraCost(b.kind, adding.extra))}` : `Take out the ${EXTRAS[adding.extra].name.toLowerCase()} · ${money(extraCost(b.kind, adding.extra) * SALVAGE)} back`, primary: true } as CardAction, { id: 'unstage', label: 'Not now' } as CardAction] : []),
             ...(serving ? [{ id: 'staged', label: `Refit for ${serving.service === 'self' ? 'self-service' : 'table service'} · ${money(serviceCost(b.kind))}`, primary: true } as CardAction, { id: 'unstage', label: 'Not now' } as CardAction] : []),
+            ...(b.kind === 'depot' && d.depot?.ready(b) ? ([{ id: 'spread', label: 'Spread the heap now' }] as CardAction[]) : []),
             { id: 'move', label: `Move · ${money(resort.moveCost(b.kind))}` },
             { id: 'demolish', label: 'Remove building', danger: true },
           ],
@@ -1922,7 +2006,7 @@ export function createBuilder(d: BuilderDeps): Builder {
     if (tool === 'run') {
       const pts = run.points.slice();
       if (hover.ok) pts.push(hover.x, hover.z);
-      runPlan = pts.length >= 4 ? (run.trail ? resort.planTrail(pts) : resort.planRun(pts, run.width)) : null;
+      runPlan = pts.length >= 4 ? (run.trail ? resort.planTrail(pts, run.track) : resort.planRun(pts, run.width)) : null;
       benchPlan = runPlan && !run.trail && run.bench && !runPlan.issues.length ? resort.benchEstimate(runPlan) : null;
       overlays.showRun(runPlan, pts);
     } else if (tool === 'lift' && lift.station >= 0) {

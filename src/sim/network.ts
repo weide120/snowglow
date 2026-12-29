@@ -1,5 +1,6 @@
 import { LIFT_TYPES, ropeSpeed, onSnow } from './liftTypes';
-import { BUILDING_TYPES, Building, GATE_STROLL, GATE_WALK, Lift, RUN_STEP, Resort, Run, TRANSPORT, gradeClass, gradingPitch, sectionsRun, servesGuests, trailClass } from './resort';
+import { BUILDING_TYPES, Building, GATE_STROLL, GATE_WALK, Lift, RUN_STEP, Resort, Run, TRANSPORT, gradeClass, gradingPitch, sectionsRun, servesGuests, trackClass, trailClass, viewBonus } from './resort';
+import { SIGHTS, isSight } from './sights';
 import { VIEW_FINE } from './scenery';
 
 /**
@@ -16,6 +17,8 @@ import { VIEW_FINE } from './scenery';
 export const FEET = 1;
 export const BIKE = 2;
 export const SKI = 4;
+/** on cross-country skis: on the tracks set for them, and nowhere else but on foot between them */
+export const XC = 8;
 
 /** `see`: a look round the village on the mountain, its square and its church; `bus`: the ski bus from one way in to another */
 export type EdgeKind = 'lift' | 'run' | 'walk' | 'eat' | 'see' | 'bus';
@@ -69,6 +72,8 @@ export interface NetEdge {
   back: boolean;
   /** summer: how fine the view is where this stretch brings a walker out at the end of a trail, 0 where it is nothing to walk out for */
   vista: number;
+  /** skied stretches: the metres of it someone on a snowboard has to push along with one foot out (too flat to glide, and longer than the speed they bring carries them) */
+  flat: number;
 }
 
 export interface NetNode {
@@ -95,6 +100,8 @@ export interface Network {
    * park's number, -1 for the village.
    */
   gates: { node: number; id: number }[];
+  /** nothing is walked today: the tables of those on foot are there for the sake of what they ride up to see */
+  strollOnly: boolean;
   /** per way in, per skill 0..3, per node: seconds to get back to that way in; Infinity where it cannot be done */
   homes: Float32Array[][];
   /** nothing is skied today: every run that is open is a path */
@@ -110,6 +117,8 @@ export interface Network {
   food: Float32Array[];
   /** per skill, per node: seconds to the square of the village on the mountain; Infinity where there is none in reach */
   sight: Float32Array[];
+  /** per skill, per node, for someone on foot: what there is to see and do ahead */
+  lure: Float32Array[];
   /** the square of the village on the mountain, where people go for a look round; -1 where the map has no such village or nothing leads to it */
   square: number;
   /** per node: the hardest grade of run that cannot be avoided on the way home from here (0 green .. 3 black); 4 where there is no way home */
@@ -117,6 +126,8 @@ export interface Network {
   /** per node: the hardest grade that cannot be avoided on the way here from the village; 4 where nobody can get here */
   entry: Uint8Array;
   bike: Tables | null;
+  /** and for those on cross-country skis: null while no track is set */
+  xc: Tables | null;
   /** node of a lift's station */
   stationNode(lift: Lift, station: number): number;
   /** node where a run starts, or where it ends */
@@ -130,13 +141,15 @@ export interface Tables {
   appeal: Float32Array[];
   food: Float32Array[];
   sight: Float32Array[];
+  /** per level, for someone on foot: what there is to see and do ahead of each place (a table with a view, a platform, a bridge), worth less the further off */
+  lure: Float32Array[];
   ease: Uint8Array;
   entry: Uint8Array;
 }
 
 /** The tables of one kind of visitor; where there is nothing for that kind, the network's own. */
 export function tablesOf(net: Network, kind: number): Tables {
-  return (kind === BIKE ? net.bike : kind === FEET ? net.foot : net.ski) ?? net;
+  return (kind === BIKE ? net.bike : kind === FEET ? net.foot : kind === XC ? net.xc : net.ski) ?? net;
 }
 
 /** Loose ends found in a first pass: runs and stations that stand near the rest of the resort without touching it. */
@@ -172,6 +185,17 @@ export function hikeLiking(skill: number, cls: number): number {
 /** Walking pace on a path that drops `along` (rise over run): a stroll on the level, careful steps where it is steep, m/s. */
 export function hikeSpeed(along: number): number {
   return Math.max(1.1, 2 - Math.max(0, Math.abs(along) - 0.12) * 3.2);
+}
+
+/** What a cross-country track of difficulty `cls` is worth to someone of fitness `skill`: their own grade and the one below it are what they came for. */
+export function trackLiking(skill: number, cls: number): number {
+  return cls > skill + 1 ? -0.3 : cls > skill ? 0.35 : 0.75 + 0.1 * cls;
+}
+
+/** Pace on cross-country skis along a track that falls by `along` the way they are going (rise over run): a steady stride on the level, a glide where it drops, a slow climb where it rises, m/s. */
+export function trackSpeed(along: number, skill: number): number {
+  const level = [2.3, 3, 3.7, 4.4][skill];
+  return along >= 0 ? level * (1 + Math.min(1.1, along * 9)) : Math.max(0.9, level * (1 + along * 5.5));
 }
 
 /** Walking pace up a path that climbs by `up` (rise over run), m/s. */
@@ -211,6 +235,7 @@ export function edgeGain(e: NetEdge, skill: number, kind = SKI): number {
     // a bike trail is ridden for itself, as a piste is skied; a footpath is the better for a view at its end
     if (kind === BIKE) return liking(skill, e.cls) * stretchWorth(e) * 1.3;
     if (kind === FEET) return hikeLiking(skill, e.cls) * stretchWorth(e) + 0.5 * e.vista;
+    if (kind === XC) return trackLiking(skill, e.cls) * stretchWorth(e);
     // on skis: a piste is what they came for; a path, or bare ground, is a trudge with the skis on the shoulder
     // (where part of a piste lies bare and is walked, it is worth that much less, and the walk is a walk)
     if ((e.who === SKI || !e.who) && e.carry < 0.5) return liking(skill, e.ahead) * stretchWorth(e) * (1 - e.carry) - e.carry * 1.2;
@@ -245,14 +270,33 @@ export function skiSpeed(along: number, skill: number, cls: number): number {
   return Math.min(glide + 2.2, cap);
 }
 
-/** What a run is on the day the network is drawn for: skied, walked and ridden as a path, or neither. */
-type Use = 'ski' | 'path' | 'none';
+/** The pitch below which a snowboard stops gliding (skis, which can be poled along, keep going to 3.5 %); and how far the speed brought to a level stretch carries a board over it, m. */
+export const BOARD_GLIDE = 0.055;
+const BOARD_CARRIES = 40;
+/** The metres of a run (or of a stretch of it, between two of its points) that someone on a snowboard pushes along with one foot out: each level stretch, less what the speed brought to it carries. */
+export function boardFlat(r: Run, i0 = 0, i1 = r.count - 1): number {
+  let flat = 0;
+  let level = 0;
+  for (let i = i0; i <= i1; i++) {
+    if (i < i1 && r.along[i] < BOARD_GLIDE) level += RUN_STEP;
+    else {
+      flat += Math.max(0, level - BOARD_CARRIES);
+      level = 0;
+    }
+  }
+  return flat;
+}
+
+/** What a run is on the day the network is drawn for: skied, walked and ridden as a path, a cross-country track, or neither. */
+type Use = 'ski' | 'path' | 'none' | 'track';
 interface Layout {
   useOf: (r: Run) => Use;
   /** the runs and trails that are something today */
   paths: Run[];
   skiing: boolean;
   walking: boolean;
+  /** people on foot are about: on the paths, or (on a skiing day) riding up for a table with a view, a platform, the village on the mountain */
+  strolling: boolean;
   /** does this lift carry anyone today? */
   runs: (l: Lift) => boolean;
   /** does it carry people without skis? */
@@ -264,13 +308,21 @@ interface Layout {
  * day of deep winter (every piste skied, the trails under the snow).
  */
 function layout(resort: Resort, as: boolean | undefined): Layout {
-  const useOf = (r: Run): Use => (as === undefined ? resort.useOf(r) : as ? (r.trail || r.summerUse !== 'rest' ? 'path' : 'none') : r.trail ? 'none' : 'ski');
+  const useOf = (r: Run): Use => (as === undefined ? resort.useOf(r) : as ? (r.trail || r.summerUse !== 'rest' ? 'path' : 'none') : r.trail ? (r.track ? 'track' : 'none') : 'ski');
   const paths = [...resort.runs, ...resort.trails].filter((r) => useOf(r) !== 'none');
   const skiing = as === false || paths.some((r) => useOf(r) === 'ski');
   const walking = paths.some((r) => useOf(r) === 'path');
   const foot = (l: Lift) => !onSnow(l.type) && l.summer;
-  return { useOf, paths, skiing, walking, foot, runs: (l) => skiing || foot(l) };
+  const strolling = walking || (skiing && (!!resort.world.hamlet || resort.buildings.some((b) => b.open && !b.site && (isSight(b) || lookout(b)))));
+  return { useOf, paths, skiing, walking, strolling, foot, runs: (l) => skiing || foot(l) };
 }
+
+/** A table people ride up to for what is seen from it: the better the view, the more of them (a pleasant one brings a few, a grand one a crowd). */
+export const lookout = (b: { kind: Building['kind']; view: number }): boolean => BUILDING_TYPES[b.kind].role === 'food' && viewBonus(b.view) >= 0.12;
+/** How far from a run, a station and a way in a thing to see is walked to, m. */
+const SIGHT_WALK = 90;
+const SIGHT_STATION = 180;
+const SIGHT_GATE = 480;
 
 export function buildNetwork(resort: Resort, as?: boolean): Network {
   const lay = layout(resort, as);
@@ -298,7 +350,7 @@ export function buildNetwork(resort: Resort, as?: boolean): Network {
 function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
   const { paths, useOf, runs, foot } = lay;
   /** does this lift carry anyone down as well as up? Skiers where its kind does; people on foot wherever they are carried at all */
-  const bothWays = (l: Lift) => LIFT_TYPES[l.type].down > 0 || (lay.walking && foot(l));
+  const bothWays = (l: Lift) => LIFT_TYPES[l.type].down > 0 || (lay.strolling && foot(l));
   const w = resort.world;
   const nodes: NetNode[] = [];
   const edges: NetEdge[] = [];
@@ -325,7 +377,7 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
     return id;
   };
   const addEdge = (e: Partial<NetEdge> & { kind: EdgeKind; from: number; to: number; length: number; time: number }): void => {
-    edges.push({ id: edges.length, by: null, run: null, i0: 0, i1: 0, cls: 0, ahead: 0, lift: null, s0: 0, s1: 0, hut: null, low: 0, shut: false, soft: false, thin: 0, carry: 0, foot: null, ax: 0, az: 0, bx: 0, bz: 0, who: 0, back: false, vista: 0, ...e });
+    edges.push({ id: edges.length, by: null, run: null, i0: 0, i1: 0, cls: 0, ahead: 0, lift: null, s0: 0, s1: 0, hut: null, low: 0, shut: false, soft: false, thin: 0, carry: 0, foot: null, ax: 0, az: 0, bx: 0, bz: 0, who: 0, back: false, vista: 0, flat: 0, ...e });
   };
   const walked = new Set<number>();
   const walk = (from: number, to: number, ax: number, az: number, bx: number, bz: number) => {
@@ -497,7 +549,7 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
         const Z = ways[q.way];
         const onFoot = (Math.hypot(A.x - p.x, A.z - p.z) + Math.hypot(Z.x - q.x, Z.z - q.z)) / 1.7;
         const ride = Math.abs(q.s - p.s) / B.speed + B.dwell * Math.abs(j - i);
-        addEdge({ kind: 'bus', from: gateNodes[p.way], to: gateNodes[q.way], length: Math.abs(q.s - p.s), time: onFoot + line.wait + ride, s0: i, s1: j, ax: p.x, az: p.z, bx: q.x, bz: q.z });
+        addEdge({ kind: 'bus', from: gateNodes[p.way], to: gateNodes[q.way], length: Math.abs(q.s - p.s), time: onFoot + line.wait + ride, s0: i, s1: j, ax: p.x, az: p.z, bx: q.x, bz: q.z, who: FEET | BIKE | SKI });
       });
     });
   }
@@ -613,6 +665,41 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
       walk(b.door, a.door, b.x, b.z, a.x, a.z);
     }
   }
+  // Things to see and do (a rink, a platform, a bridge): a door people walk to from a run or a station
+  // that passes, or from where they arrive, and the way back out. Nobody is counted there who did not walk up.
+  for (const b of resort.buildings) {
+    const st = SIGHTS[b.kind];
+    if (!st || !isSight(b) || !b.open || b.site) continue;
+    const t = BUILDING_TYPES[b.kind];
+    const dx = b.x + Math.sin(b.rot) * (t.radius + 3);
+    const dz = b.z + Math.cos(b.rot) * (t.radius + 3);
+    const door = addNode(dx, dz, 'hut');
+    const seen = addNode(dx, dz, 'hut');
+    addEdge({ kind: 'see', from: door, to: seen, length: 0, time: st.stay, hut: b });
+    const join = (n: number, x: number, z: number): void => {
+      walk(n, door, x, z, dx, dz);
+      walk(seen, n, dx, dz, x, z);
+      // (and away again for whoever finds it full, or shut)
+      walk(door, n, dx, dz, x, z);
+    };
+    for (const run of paths) {
+      if (run.count < 2) continue;
+      const near = Resort.nearestOn(run, b.x, b.z);
+      if (near.d - run.width / 2 > SIGHT_WALK) continue;
+      join(stopAt(run, near.i), run.line[near.i * 3], run.line[near.i * 3 + 2]);
+    }
+    for (const l of resort.lifts) {
+      if (!runs(l)) continue;
+      const ids = stationOf.get(l.id)!;
+      l.stations.forEach((sn, k) => {
+        if (!(l.id === b.liftId && k === b.station) && Math.hypot(sn.x - b.x, sn.z - b.z) > SIGHT_STATION) return;
+        join(ids[k], sn.x, sn.z);
+      });
+    }
+    gateNodes.forEach((n, q) => {
+      if (Math.hypot(ways[q].x - b.x, ways[q].z - b.z) <= SIGHT_GATE) join(n, ways[q].x, ways[q].z);
+    });
+  }
   // The village on the mountain is somewhere to go in itself: from any station that ends by it and
   // any run that passes it, people walk over to the square for a look round, and to the villagers' tables.
   let square = -1;
@@ -655,8 +742,10 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
     const list = (stops.get(r.id) ?? []).slice().sort((a, b) => a.i - b.i);
     // skied; or a path, and then who it is for: a footpath is walked, a bike trail ridden, and some take both
     const skied = useOf(r) === 'ski';
-    const feet = !skied && (r.summerUse === 'walk' || r.summerUse === 'both');
-    const bikes = !skied && (r.summerUse === 'bike' || r.summerUse === 'both');
+    /** a cross-country track today: for those on cross-country skis alone, both ways */
+    const tracked = useOf(r) === 'track';
+    const feet = !skied && !tracked && (r.summerUse === 'walk' || r.summerUse === 'both');
+    const bikes = !skied && !tracked && (r.summerUse === 'bike' || r.summerUse === 'both');
     // (a bike goes the way the line falls, whichever way it was drawn)
     const falls = r.line[1] >= r.line[(r.count - 1) * 3 + 1];
     /** the view where a trail ends, if it is one to walk out for */
@@ -670,7 +759,7 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
       const i1 = list[q + 1].i;
       if (i1 <= i0) continue;
       // graded as the whole run is: by the pitch it holds
-      const cls = r.trail ? trailClass(gradingPitch(r.steep, i0, i1)) : gradeClass(gradingPitch(r.steep, i0, i1));
+      const cls = r.trail ? (tracked ? trackClass : trailClass)(gradingPitch(r.steep, i0, i1)) : gradeClass(gradingPitch(r.steep, i0, i1));
       const length = (i1 - i0) * RUN_STEP;
       let low = Infinity;
       for (let i = i0; i <= i1; i++) low = Math.min(low, r.line[i * 3 + 1]);
@@ -683,7 +772,19 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
             foot[k] += (RUN_STEP / hikeSpeed(r.along[i])) * 1.25;
           }
         }
-        addEdge({ kind: 'run', from: list[q].node, to: list[q + 1].node, length, time: by[1], by, foot, run: r, i0, i1, cls, low, who: SKI });
+        addEdge({ kind: 'run', from: list[q].node, to: list[q + 1].node, length, time: by[1], by, foot, run: r, i0, i1, cls, low, who: SKI, flat: boardFlat(r, i0, i1) });
+      }
+      if (tracked) {
+        const out = [0, 0, 0, 0];
+        const home = [0, 0, 0, 0];
+        for (let i = i0; i < i1; i++) {
+          for (let k = 0; k < 4; k++) {
+            out[k] += RUN_STEP / trackSpeed(r.along[i], k);
+            home[k] += RUN_STEP / trackSpeed(-r.along[i], k);
+          }
+        }
+        addEdge({ kind: 'run', from: list[q].node, to: list[q + 1].node, length, time: out[1], by: out, run: r, i0, i1, cls, low, who: XC });
+        addEdge({ kind: 'run', from: list[q + 1].node, to: list[q].node, length, time: home[1], by: home, run: r, i0: i1, i1: i0, cls, low, who: XC, back: true });
       }
       if (feet) {
         // (walked by those on foot; and by someone on skis who has no other way on, carrying them)
@@ -716,13 +817,14 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
     // where its kind takes them down, and those without wherever they are carried
     const all = FEET | BIKE | SKI;
     const up = foot(l) ? all : SKI;
-    const down = (t.down > 0 ? SKI : 0) | (lay.walking && foot(l) ? FEET | BIKE : 0);
+    const down = (t.down > 0 ? SKI : 0) | (lay.strolling && foot(l) ? FEET | BIKE : 0);
     for (let a = 0; a < ids.length; a++) {
       for (let b = a + 1; b < ids.length; b++) {
         const len = at[b] - at[a];
         const v = ropeSpeed(t, l.paceNow);
-        addEdge({ kind: 'lift', from: ids[a], to: ids[b], length: len, time: len / v + 15, lift: l, s0: a, s1: b, who: up === all ? 0 : up });
-        if (down) addEdge({ kind: 'lift', from: ids[b], to: ids[a], length: len, time: len / v + 15, lift: l, s0: b, s1: a, who: down === all ? 0 : down });
+        // (a lift that carries everyone names them all the same: nobody rides it on cross-country skis)
+        addEdge({ kind: 'lift', from: ids[a], to: ids[b], length: len, time: len / v + 15, lift: l, s0: a, s1: b, who: up });
+        if (down) addEdge({ kind: 'lift', from: ids[b], to: ids[a], length: len, time: len / v + 15, lift: l, s0: b, s1: a, who: down });
       }
     }
   }
@@ -779,10 +881,13 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
     appeal: [],
     food: [],
     sight: [],
+    lure: [],
+    strollOnly: false,
     square,
     ease: new Uint8Array(0),
     entry: new Uint8Array(0),
     bike: null,
+    xc: null,
     stationNode: (lift, station) => idOf(stationOf.get(lift.id)![station]),
     runNode: (run, end) => {
       const list = stops.get(run.id);
@@ -841,7 +946,7 @@ function tooHard(e: NetEdge, skill: number, who: number): boolean {
 export function doorsReached(net: Network): { reached: Set<number>; known: Set<number> } {
   const reached = new Set<number>();
   const known = new Set<number>();
-  for (const e of net.edges) if (e.kind === 'eat' && e.hut) known.add(e.hut.id);
+  for (const e of net.edges) if ((e.kind === 'eat' || e.kind === 'see') && e.hut) known.add(e.hut.id);
   const seen = new Uint8Array(net.nodes.length);
   const stack: number[] = [];
   for (const g of net.gates) {
@@ -855,7 +960,7 @@ export function doorsReached(net: Network): { reached: Set<number>; known: Set<n
       // (a run the owner has shut, a stretch roped off, a lift that stands: no way through)
       if (e.kind === 'run' && (e.shut || e.soft)) continue;
       if (e.kind === 'lift' && !(e.lift && sectionsRun(e.lift, e.s0, e.s1))) continue;
-      if (e.kind === 'eat' && e.hut) reached.add(e.hut.id);
+      if ((e.kind === 'eat' || e.kind === 'see') && e.hut) reached.add(e.hut.id);
       if (!seen[e.to]) {
         seen[e.to] = 1;
         stack.push(e.to);
@@ -953,6 +1058,8 @@ export function liftNeeds(net: Network): Set<number> {
   const NEAR = 150;
   for (const kind of [SKI, FEET, BIKE]) {
     if (!(kind === SKI ? net.ski : kind === FEET ? net.foot : net.bike)) continue;
+    // (those who ride up to look and to eat take what turns for the skiers: no lift is kept running for them alone)
+    if (kind === FEET && net.strollOnly) continue;
     const ok = (e: NetEdge) => !(e.who && !(e.who & kind));
     // what they come for (a stretch that is roped off, or shut by the owner, is not that)
     const open = (e: NetEdge) => e.kind !== 'run' || (!e.shut && !e.soft);
@@ -1024,8 +1131,12 @@ export function solveNetwork(net: Network): void {
   net.flat = undefined;
   const runs = net.edges.filter((e) => e.kind === 'run');
   net.ski = runs.some((e) => e.who === SKI) ? tablesFor(net, SKI) : null;
-  net.foot = runs.some((e) => e.who & FEET) ? tablesFor(net, FEET) : null;
+  const walked = runs.some((e) => e.who & FEET);
+  // on a skiing day people who do not ski ride up all the same, where there is something to ride up for
+  net.strollOnly = !walked && !net.summer && net.edges.some((e) => e.kind === 'see' || (e.kind === 'eat' && lookout(e.hut!)));
+  net.foot = walked || net.strollOnly ? tablesFor(net, FEET) : null;
   net.bike = runs.some((e) => e.who === BIKE) ? tablesFor(net, BIKE) : null;
+  net.xc = runs.some((e) => e.who === XC) ? tablesFor(net, XC) : null;
   // the network's own tables: the skiers' where anything is skied, else the walkers'
   const main = net.ski ?? net.foot ?? tablesFor(net, SKI);
   net.home = main.home;
@@ -1033,6 +1144,7 @@ export function solveNetwork(net: Network): void {
   net.appeal = main.appeal;
   net.food = main.food;
   net.sight = main.sight;
+  net.lure = main.lure;
   net.ease = main.ease;
   net.entry = main.entry;
 }
@@ -1142,34 +1254,72 @@ export function aheadWith(net: Network, who: number, wait: (e: NetEdge) => numbe
 }
 
 /** The tables for one kind of visitor: `who` is `FEET`, `BIKE` or `SKI`. A stretch or a ride that is not for them is not there. */
+/**
+ * Seconds from every place to the nearest of `to`, for one level, by the ways `kept` that are for
+ * them. `rides`, where given, says which lift rides can be counted on: the others are no way at all.
+ */
+function wayHome(places: number, kept: NetEdge[], who: number, skill: number, to: number[], rides?: (e: NetEdge) => boolean, wait?: (e: NetEdge) => number): Float32Array {
+  const dist = new Float32Array(places).fill(Infinity);
+  for (const n of to) dist[n] = 0;
+  // few nodes: a plain relaxation is enough
+  for (let pass = 0; pass < places + 2; pass++) {
+    let changed = false;
+    for (const e of kept) {
+      if (e.kind === 'run' && (e.shut || tooHard(e, skill, who))) continue;
+      if (rides && e.kind === 'lift' && !rides(e)) continue;
+      const cost = timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 + (wait ? wait(e) : 0) : 0) + (e.kind === 'eat' ? 600 : 0);
+      if (dist[e.to] + cost < dist[e.from]) {
+        dist[e.from] = dist[e.to] + cost;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return dist;
+}
+
+/** Is this ride carrying this minute? (Its lift runs, and so does every stretch of it between the two stations.) */
+export function carrying(e: NetEdge): boolean {
+  return !!e.lift && sectionsRun(e.lift, e.s0, e.s1);
+}
+
+/**
+ * The way home with the lifts as they stand this minute: seconds from every place to the way in
+ * `gate`, for one level, reckoned as the tables reckon it but without the rides that are not
+ * carrying. The tables count on every lift of the day; someone at the top of one that has just
+ * stopped has to know whether there is a way down without it. With `wait`, the seconds a ride's queue
+ * takes are part of the way too.
+ */
+export function homeAsItStands(net: Network, who: number, skill: number, gate: number, wait?: (e: NetEdge) => number): Float32Array {
+  const kept = net.edges.filter((e) => !e.who || e.who & who);
+  return wayHome(net.nodes.length, kept, who, skill, [gate], carrying, wait);
+}
+
+/** What a table or a thing to see is worth riding up for, to someone on foot, on the kind of day it is. */
+export function sightGain(e: NetEdge, summer: boolean): number {
+  const b = e.hut;
+  if (!b) return 0;
+  if (e.kind === 'eat') return lookout(b) ? 0.7 * viewBonus(b.view) * [1.15, 1, 0.8][b.price] : 0;
+  const st = SIGHTS[b.kind];
+  if (!st) return 0;
+  const season = BUILDING_TYPES[b.kind].season;
+  // (a beach under snow, a snow garden on grass, a rink in July: nothing to come for)
+  if ((season === 'summer' || b.kind === 'reservoir') && !summer) return 0;
+  if ((season === 'winter' || b.kind === 'rink') && summer) return 0;
+  return st.lure * (b.kind === 'view' ? 0.5 + b.view : 1);
+}
+
 function tablesFor(net: Network, who: number): Tables {
   const out = net.nodes;
   const kept = net.edges.filter((e) => !e.who || e.who & who);
   const gateNodes = net.gates.map((g) => g.node);
-  /** Seconds from every place to the nearest of `to`, for one level of skier. */
-  const wayTo = (skill: number, to: number[]): Float32Array => {
-    const dist = new Float32Array(out.length).fill(Infinity);
-    for (const n of to) dist[n] = 0;
-    // few nodes: a plain relaxation is enough
-    for (let pass = 0; pass < out.length + 2; pass++) {
-      let changed = false;
-      for (const e of kept) {
-        if (e.kind === 'run' && (e.shut || tooHard(e, skill, who))) continue;
-        const cost = timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 : 0) + (e.kind === 'eat' ? 600 : 0);
-        if (dist[e.to] + cost < dist[e.from]) {
-          dist[e.from] = dist[e.to] + cost;
-          changed = true;
-        }
-      }
-      if (!changed) break;
-    }
-    return dist;
-  };
+  const wayTo = (skill: number, to: number[]): Float32Array => wayHome(out.length, kept, who, skill, to);
   const homes: Float32Array[][] = net.gates.map(() => []);
   const home: Float32Array[] = [];
   const appeal: Float32Array[] = [];
   const food: Float32Array[] = [];
   const sight: Float32Array[] = [];
+  const lure: Float32Array[] = [];
   // (a bar is for a drink on the way home: it does not count as somewhere to have lunch)
   const doors = kept.filter((e) => e.kind === 'eat' && !BUILDING_TYPES[e.hut!.kind].drink).map((e) => e.from);
   for (let skill = 0; skill < 4; skill++) {
@@ -1211,6 +1361,24 @@ function tablesFor(net: Network, who: number): Tables {
       }
     }
     appeal.push(val);
+    // and, for someone on foot, what there is to see and do ahead: reckoned apart, for whoever has not had their fill of it
+    const pull = new Float32Array(out.length);
+    if (who === FEET) {
+      for (let pass = 0; pass < 24; pass++) {
+        for (const n of out) {
+          let best = 0;
+          for (const e of n.out) {
+            if ((e.who && !(e.who & who)) || !isFinite(dist[e.to])) continue;
+            if (e.kind === 'run' && (e.shut || e.soft || tooHard(e, skill, who))) continue;
+            const t = timeOf(e, skill);
+            const gain = e.kind === 'see' || e.kind === 'eat' ? sightGain(e, net.summer) : e.kind === 'lift' ? -0.08 - t / 3000 : -t / 900;
+            best = Math.max(best, gain + later(t) * pull[e.to]);
+          }
+          pull[n.id] = best;
+        }
+      }
+    }
+    lure.push(pull);
   }
   // the hardest grade that has to be skied to get home from a place, and to get to it
   const hardest = (toHere: boolean): Uint8Array => {
@@ -1231,5 +1399,5 @@ function tablesFor(net: Network, who: number): Tables {
     }
     return v;
   };
-  return { home, homes, appeal, food, sight, ease: hardest(false), entry: hardest(true) };
+  return { home, homes, appeal, food, sight, lure, ease: hardest(false), entry: hardest(true) };
 }

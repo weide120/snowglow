@@ -14,6 +14,9 @@ import { BUILDING_TYPES, Building, DORM_RATE, dormBedsOf, hasExtra, seatsOf, spe
  * tenth of what they do in the Alps, so a lift that people use pays for itself in two or three winters.
  */
 
+/** What a day on the cross-country tracks costs, EUR. */
+export const TRACK_PASS = 9;
+
 export const INCOME_ROWS: [string, string][] = [
   ['passes', 'Ski passes'],
   ['evening', 'Evening passes'],
@@ -24,6 +27,7 @@ export const INCOME_ROWS: [string, string][] = [
   ['school', 'Ski school'],
   ['summer', 'Tickets of people on foot'],
   ['bike', 'Bike passes and hire'],
+  ['track', 'Cross-country track passes'],
   ['parking', 'Parking fees'],
   ['extras', 'Lockers, timed runs and sledges'],
   ['power', 'Power from the roofs'],
@@ -271,12 +275,18 @@ export class Economy {
   private spared = 0;
   /** guests who slept in each lodge last night, and what they paid */
   readonly nights = new Map<number, { n: number; income: number }>();
-  /** visitors to the rink, the baths and the platform yesterday, and what they paid */
+  /**
+   * Who went in at the rink, the baths, the platform: yesterday, and so far today, with what they
+   * paid. Each is someone who walked up to its door: nobody is reckoned in who was not there.
+   */
   readonly visits = new Map<number, { n: number; income: number }>();
-  /** people who rode up yesterday only to eat with a view, by restaurant, and what they paid (ride and meal) */
+  readonly visitsToday = new Map<number, { n: number; income: number }>();
+  /** people on foot who rode up to eat with a view, by restaurant, and what they paid for the meal: yesterday, and so far today */
   readonly sights = new Map<number, { n: number; income: number }>();
-  /** guests who stayed up for yesterday's sunset, by restaurant, and what they spent */
+  readonly sightsToday = new Map<number, { n: number; income: number }>();
+  /** guests who sat on at a table until the sun was down, by restaurant, and what supper brought: yesterday, and today */
   readonly sunsets = new Map<number, { n: number; income: number }>();
+  readonly sunsetsToday = new Map<number, { n: number; income: number }>();
   /** last night's guests who slept up on the mountain (a hut's dormitory, a hotel beside a run): where, and how many. They start the day there. */
   above: { x: number; z: number; n: number }[] = [];
   /** the day's sky as the running game saw it: the share of the lifts' hours with sun, and how clear it was as the sun went down */
@@ -730,6 +740,43 @@ export class Economy {
   }
 
   /** A guest ate at a hut. Returns what they paid. */
+  /** Someone has gone in at a thing to see or do and pays at its till; `booked` false where the day's books hold it already. Returns what they paid. */
+  visit(b: Building, booked = true): number {
+    const t = BUILDING_TYPES[b.kind];
+    const price = t.spend * PRICE_LEVEL[b.price];
+    const v = this.visitsToday.get(b.id) ?? { n: 0, income: 0 };
+    v.n++;
+    v.income += price;
+    this.visitsToday.set(b.id, v);
+    if (!booked || price <= 0) return price;
+    this.earn('fun', price);
+    // (a bathing pond has nobody at a till: the takings are for the boats and the kiosk)
+    const goods = t.role === 'fun' ? t.spend * 0.18 : 0;
+    if (goods > 0) this.pay('funcost', goods);
+    this.book(b.id, price - goods);
+    return price;
+  }
+  /** Someone who rode up on foot for the view has eaten at this table. */
+  looked(b: Building, paid: number): void {
+    const v = this.sightsToday.get(b.id) ?? { n: 0, income: 0 };
+    v.n++;
+    v.income += paid;
+    this.sightsToday.set(b.id, v);
+  }
+  /** Someone sat on until the sun was down: supper, and a glass. */
+  supper(b: Building): void {
+    const t = BUILDING_TYPES[b.kind];
+    const spend = this.mealPrice(b) * 1.1;
+    const kitchen = t.spend * spendFactor(b) * (0.3 + this.resort.supplyCost(b)) * (1 - this.trade.kitchens) * 1.1;
+    this.earn('food', spend);
+    this.pay('hutcost', kitchen);
+    this.book(b.id, spend - kitchen);
+    const v = this.sunsetsToday.get(b.id) ?? { n: 0, income: 0 };
+    v.n++;
+    v.income += spend;
+    this.sunsetsToday.set(b.id, v);
+  }
+
   meal(b: Building): number {
     const bar = !!BUILDING_TYPES[b.kind].drink;
     const price = this.mealPrice(b);
@@ -791,7 +838,12 @@ export class Economy {
     // (what the fitters save on the lifts is put against the workshop's name)
     if (fitted > 0) this.book(r.firstOpen('workshop')?.id ?? -1, fitted);
     this.hours.clear();
-    this.visits.clear();
+    // who came to the rink, the baths, a table with a view, and who stayed for the sunset: the day's tallies become yesterday's
+    for (const [was, now] of [[this.visits, this.visitsToday], [this.sights, this.sightsToday], [this.sunsets, this.sunsetsToday]] as const) {
+      was.clear();
+      for (const [id, v] of now) was.set(id, v);
+      now.clear();
+    }
     // getting people here, on the days the lifts turn: the ski bus between the ways in, the bus from the valley towns, the rented field
     if (ran.size) {
       const tr = r.transport;
@@ -804,7 +856,7 @@ export class Economy {
     {
       // the paths are kept up while they are open as paths: a bike trail takes a crew with shovels, a footpath a man with a strimmer;
       // and one kept open under the snow has a track rolled along it each night
-      let tend = r.winterPathCost();
+      let tend = r.winterPathCost() + r.trackCost();
       for (const t of [...r.runs, ...r.trails]) if (t.use === 'path' && !t.closed) tend += t.length * (t.summerUse === 'walk' ? (t.trail ? PATH_UPKEEP_PER_M : 0) : BIKE_UPKEEP_PER_M);
       if (tend > 0) this.pay('trails', tend);
     }
@@ -835,8 +887,8 @@ export class Economy {
       } else if (t.role === 'service') {
         // the patrol and the snowcats are a winter's work; the fitters overhaul the lifts all year, the depot loads every day
         if (b.kind === 'depot') {
-          // (the heap is kept under its cover while nothing is skied)
-          if (!this.skiing) {
+          // (the heap is kept under its cover until it is spread)
+          if (b.heap) {
             this.pay('service', DEPOT_SUMMER);
             this.book(b.id, -DEPOT_SUMMER);
           }
@@ -845,16 +897,7 @@ export class Economy {
           this.book(b.id, -staff);
           housed += staffSaved;
         }
-        // a reservoir is a bathing pond in summer: a few come up to swim on a warm day
-        if (b.kind === 'reservoir' && !this.frost && !this.white(b)) {
-          const came = Math.round(Math.min(t.places, (0.04 * W + 0.12 * this.lodged * (1 - ski)) * (0.1 + 0.9 * this.sky.sun) * [1.2, 1, 0.75][b.price]));
-          if (came > 0) {
-            const price = t.spend * PRICE_LEVEL[b.price];
-            this.earn('fun', came * price);
-            this.book(b.id, came * price);
-            this.visits.set(b.id, { n: came, income: came * price });
-          }
-        }
+        // (a reservoir is a bathing pond in summer: whoever walks up to it on a warm day pays at its kiosk as they come)
       } else if (t.role === 'food' || t.drink) {
         // on a walking day a hut's crew comes up only if walkers are about, and fewer of them
         // (and not at all to a house nobody could get to all day, where the owner lets such a house stand shut;
@@ -864,107 +907,22 @@ export class Economy {
         this.pay(t.drink ? 'funcost' : 'hutcost', crew);
         this.book(b.id, -crew);
       } else {
-        // the rink, the baths, the platform: who came today. `lodged` still holds last night's guests, who are the ones here today.
-        let came = 0;
-        // (S skiers and W people on foot came today; the guests in the beds are counted with whichever the day was)
-        const open = this.inSeason(b);
-        const bedsSki = this.lodged * ski;
-        const bedsFoot = this.lodged * (1 - ski);
-        if (b.kind === 'rink') came = open ? 0.3 * this.lodged + 0.03 * visitors : 0;
-        else if (b.kind === 'spa') came = 0.45 * this.lodged + 0.06 * S + 0.09 * W + 0.35 * away;
-        // (the better the view, the more come up for it: half as many again from a breathtaking one, half from a merely fine one)
-        // (people on foot who walk out to a platform are counted where they stand)
-        else if (b.kind === 'view') came = ran.has(b.liftId) ? (0.03 * S + 0.2 * bedsSki) * (0.5 + b.view) : 0;
-        // the summer's things: the warmer and brighter the day, the more come; the guests in the beds come most reliably
-        else if (b.kind === 'lido') came = open ? (0.15 * W + 0.5 * bedsFoot) * (0.12 + 0.88 * this.sky.sun) : 0;
-        else if (b.kind === 'ropes') came = open ? (0.06 * W + 0.2 * bedsFoot) * (0.4 + 0.6 * this.sky.sun) : 0;
-        else if (b.kind === 'coaster') came = (0.03 * S + 0.12 * bedsSki + 0.11 * W + 0.3 * bedsFoot) * (0.5 + 0.5 * this.sky.sun);
-        else if (b.kind === 'zip') came = (0.015 * S + 0.06 * bedsSki + 0.05 * W + 0.15 * bedsFoot) * (0.5 + 0.5 * this.sky.sun);
-        else if (b.kind === 'ferrata') came = open ? (0.025 * W + 0.07 * bedsFoot) * (0.2 + 0.8 * this.sky.sun) : 0;
-        // (passengers fly on a fine day, when the lift to the launch ran)
-        else if (b.kind === 'launch') came = ran.has(b.liftId) ? (0.004 * S + 0.015 * bedsSki + 0.012 * W + 0.045 * bedsFoot) * Math.max(0, this.sky.sun - 0.25) * 1.33 : 0;
-        // the children's area: families among the day's skiers, and more of those who stay
-        else if (b.kind === 'kinder') came = open ? (0.05 * S + 0.12 * bedsSki) * (r.kinderWithCarpet(b) ? 1.3 : 1) : 0;
-        // a bridge over a drop: the deeper, the more come; of those on skis, those who can ride up to it
-        else if (b.kind === 'bridge') {
-          const thrill = Math.min(1.4, Math.max(0.5, r.bridgeOf(b).drop / 35));
-          came = ((b.liftId < 0 || ran.has(b.liftId) ? 0.03 * S + 0.15 * bedsSki : 0) + 0.1 * W + 0.3 * bedsFoot) * (0.4 + 0.6 * this.sky.sun) * thrill;
-        }
-        // (nobody pays at a chapel: those who walk up to it are counted, and that is all)
-        else if (b.kind === 'chapel') came = (0.01 * S + 0.05 * bedsSki + 0.06 * W + 0.15 * bedsFoot) * (0.3 + 0.7 * this.sky.sun);
-        came = Math.round(Math.min(t.places, came * [1.2, 1, 0.75][b.price]));
-        // an ice rink is a meadow in summer, and nobody is paid to mind it; a beach is shut while the lake is ice, a snow garden while the grass grows
-        if (open && staff > 0) {
+        // The rink, the baths, the platform: whoever came today paid at the till as they went in. What is left for
+        // the evening is the wages. An ice rink is a meadow in summer, and nobody is paid to mind it; a beach is shut
+        // while the lake is ice, a snow garden while the grass grows; and nobody minds a place nobody could get to all
+        // day, where the owner's rule lets such a house stand shut.
+        const minded = this.inSeason(b) && !(this.standsBy(b) && !b.reached);
+        b.reached = !b.idle;
+        if (minded && staff > 0) {
           this.pay('funcost', staff);
           this.book(b.id, -staff);
         }
-        if (came > 0 && t.spend <= 0) this.visits.set(b.id, { n: came, income: 0 });
-        else if (came > 0) {
-          const price = t.spend * PRICE_LEVEL[b.price];
-          this.earn('fun', came * price);
-          this.pay('funcost', came * t.spend * 0.18);
-          this.book(b.id, came * (price - t.spend * 0.18));
-          this.visits.set(b.id, { n: came, income: came * price });
-        }
       }
     }
-    // a village on the mountain is a sight in itself: people who do not ski ride up to see it and its church
-    this.pilgrims = { n: 0, income: 0 };
-    const hamlet = r.world.hamlet;
-    if (hamlet && r.lifts.some((l) => !onSnow(l.type) && ran.has(l.id) && Math.hypot(l.top.x - hamlet.x, l.top.z - hamlet.z) < hamlet.r + 320)) {
-      const n = Math.round(by(30 + 0.05 * visitors + 0.2 * this.lodged, 20 + 0.1 * visitors) * (0.3 + 0.7 * this.sky.sun) * Math.min(1.5, this.marketingPull));
-      const ride = Math.round(this.passPrice * 0.4);
-      if (n > 0) {
-        this.earn('passes', n * ride);
-        this.pilgrims = { n, income: n * ride };
-      }
-    }
-    // a table with a view, reached by a lift that carries people who are on foot
-    this.sights.clear();
-    this.sunsets.clear();
-    const tables = r.buildings
-      .filter((b) => {
-        if (!b.open || b.owner || BUILDING_TYPES[b.kind].role !== 'food') return false;
-        const l = r.lifts.find((x) => x.id === b.liftId);
-        return !!l && !onSnow(l.type) && ran.has(l.id);
-      })
-      .sort((a, b) => b.view - a.view);
-    // people who do not ski, and guests from the beds, ride up to eat where the view is. (In summer
-    // the walkers on the mountain are these very people, and are counted where they sit down.)
-    let lookers = ski * (0.035 * visitors + 0.22 * this.lodged + 25 * this.marketingPull) * (0.25 + 0.75 * this.sky.sun);
-    // and on a clear evening some of the day's guests stay up for the sunset and ride down after it
-    let stayers = (0.05 * S + 0.12 * W + 0.3 * this.lodged) * Math.max(0, (this.sky.sunset - 0.45) / 0.55);
-    for (const b of tables) {
-      const t = BUILDING_TYPES[b.kind];
-      const vb = viewBonus(b.view);
-      const level = [1.15, 1, 0.8][b.price];
-      const kitchen = t.spend * spendFactor(b) * (0.3 + r.supplyCost(b)) * (1 - this.trade.kitchens);
-      const came = Math.round(Math.min(seatsOf(b) * 0.6, lookers * vb * level));
-      if (came > 0) {
-        lookers -= came;
-        const meal = this.mealPrice(b);
-        const ride = Math.round(this.passPrice * 0.4);
-        this.earn('food', came * meal);
-        this.earn('passes', came * ride);
-        this.pay('hutcost', came * kitchen);
-        this.spared += came * t.spend * spendFactor(b) * r.supplySaved(b) * (1 - this.trade.kitchens);
-        // (their rides are booked to the lifts with the rest of the day's passes)
-        this.book(b.id, came * (meal - kitchen));
-        this.sights.set(b.id, { n: came, income: came * (meal + ride) });
-      }
-      if (b.sunset < SUNSET_OPEN || b.view < 0.3) continue;
-      const stayed = Math.round(Math.min(seatsOf(b) * 0.7, stayers * b.sunset * (0.5 + 0.5 * vb) * level));
-      if (stayed >= 5) {
-        stayers -= stayed;
-        // supper and a glass; the lift's crew stays an hour longer for the last ride down
-        const spend = this.mealPrice(b) * 1.4;
-        this.earn('food', stayed * spend);
-        this.pay('hutcost', stayed * kitchen * 1.4);
-        this.book(b.id, stayed * (spend - kitchen * 1.4));
-        this.pay('lifts', 70);
-        this.sunsets.set(b.id, { n: stayed, income: stayed * spend });
-      }
-    }
+    // (who rode up on foot to see the village on the mountain is told from outside, where they are counted on its square;
+    // who ate at a table for its view, and who sat on for the sunset, were booked as they paid)
+    // for those who stayed until the sun was down, the lift's crew stays an hour longer for the last ride down
+    for (const [id] of this.sunsets) if (r.buildings.some((b) => b.id === id)) this.pay('lifts', 70);
     this.pay('upkeep', this.groomers * GROOMER_PRICE * 0.0015);
     // (the patrol is out on a day when something is skied; the rest of the staff by how much of a skiing day it was)
     if (this.skiing) this.pay('patrol', 150 + 55 * pisteKm);

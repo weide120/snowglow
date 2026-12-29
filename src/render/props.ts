@@ -57,11 +57,11 @@ export function createPropMaterial(): THREE.MeshStandardNodeMaterial {
     const timber = (run: N, alongCoord: N): N => {
       const id = floor(run);
       const f = fract(run);
-      const tone = hash(id.add(17.3)).mul(0.26).add(0.85);
+      const tone = hash(id.add(17.3)).mul(0.17).add(0.9);
       const grain = texture(noiseTexture, vec2(alongCoord.mul(0.07), run.mul(0.31))).g.mul(0.22).add(0.89);
       const jf = fract(alongCoord.div(3.6).add(hash(id.add(3.1))));
       const lines = max(seam(f, 0.09), seam(jf, 0.006));
-      return tone.mul(grain).mul(float(1).sub(lines.mul(0.5)));
+      return tone.mul(grain).mul(float(1).sub(lines.mul(0.4)));
     };
     out.assign(mix(out, mix(float(0.93), timber(uv.y.div(0.34), uv.x), sharp), is(SURF.boards)));
     out.assign(mix(out, mix(float(0.93), timber(uv.x.div(0.27), uv.y), sharp), is(SURF.planks)));
@@ -73,8 +73,8 @@ export function createPropMaterial(): THREE.MeshStandardNodeMaterial {
     const sRow = floor(uv.y.div(0.52));
     const sx = uv.x.div(0.88).add(hash(sRow.add(5.7)).mul(7.3));
     const mortar = max(seam(fract(sx), 0.07), seam(fract(uv.y.div(0.52)), 0.1));
-    const block = hash(sRow.mul(31.7).add(floor(sx).mul(7.1))).mul(0.32).add(0.8);
-    const stone = block.mul(float(1).sub(mortar.mul(0.42))).mul(n1.mul(0.14).add(0.92));
+    const block = hash(sRow.mul(31.7).add(floor(sx).mul(7.1))).mul(0.2).add(0.87);
+    const stone = block.mul(float(1).sub(mortar.mul(0.3))).mul(n1.mul(0.14).add(0.92));
     out.assign(mix(out, mix(float(0.9), stone, sharp), is(SURF.stone)));
 
     // roof: overlapping courses of shingles, each lighter toward its exposed edge
@@ -94,7 +94,7 @@ export function createPropMaterial(): THREE.MeshStandardNodeMaterial {
     return out;
   })();
 
-  mat.colorNode = Fn(() => mix(aColor.mul(pattern), color('#f4f8fd'), snowW))();
+  mat.colorNode = Fn(() => mix(aColor.mul(mix(pattern, float(1), step(1.5, aData.x))), color('#f4f8fd'), snowW))();
 
   mat.roughnessNode = Fn(() => {
     const r: N = float(0.9).toVar();
@@ -111,7 +111,7 @@ export function createPropMaterial(): THREE.MeshStandardNodeMaterial {
 
   mat.emissiveNode = Fn(() => {
     // lit windows and lamps after dusk
-    const lamp = vec3(1.0, 0.66, 0.3).mul(aData.y).mul(U.lamps).mul(6.5);
+    const lamp = vec3(1.0, 0.6, 0.24).mul(aData.y).mul(U.lamps).mul(3);
 
     // What glass and metal mirror: the sky above, the snow or meadow below. This is what makes a
     // window flash orange at sunset or a tower catch the blue of the sky.

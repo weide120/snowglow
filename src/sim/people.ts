@@ -1,12 +1,13 @@
 import { TradeEffects, noTrades } from './trades';
 import { mulberry32 } from '../core/rng';
-import { CLOSE_HOUR, Clock, EVENING_CLOSE, EVENING_OPEN, OPEN_HOUR, SECONDS_PER_HOUR } from './clock';
+import { CLOSE_HOUR, Clock, EVENING_CLOSE, EVENING_OPEN, OPEN_HOUR, SECONDS_PER_HOUR, sunsetHour } from './clock';
 import { LiftLine, sampleLiftLine } from './liftLine';
 import { LIFT_TYPES, LiftType, carrierCount, ropeSpeed, onSnow } from './liftTypes';
-import { BIKE, FEET, NetEdge, Network, SKI, Tables, aheadWith, bikeSpeed, buildNetwork, doorsReached, liftNeeds, fit, hikeLiking, hikeSpeed, later, liking, lunchWithRoom, skiSpeed, solveNetwork, tablesOf, timeOf, stretchWorth, trailPace } from './network';
+import { BIKE, BOARD_GLIDE, FEET, NetEdge, Network, SKI, Tables, XC, trackLiking, trackSpeed, aheadWith, bikeSpeed, buildNetwork, carrying, doorsReached, homeAsItStands, liftNeeds, fit, hikeLiking, hikeSpeed, later, liking, lunchWithRoom, skiSpeed, solveNetwork, tablesOf, timeOf, stretchWorth, trailPace, lookout, sightGain } from './network';
 
-import { BUILDING_TYPES, Building, BusLine, HELICOPTER_AFTER, hasExtra, seatsOf, spendFactor, Lift, PARKING_LOT, PER_CAR, PER_CAR_SHARED, RUN_STEP, Resort, Run, BARE_CM, SNOW_GOOD, SNOW_MIN, SUMMER_FUN, TRANSPORT, VIEW_MEAL, WayIn, sectionsRun, terraceSeats, viewBonus, bikeLineOffset, sharedLineOffset } from './resort';
+import { BUILDING_TYPES, Building, BusLine, HELICOPTER_AFTER, hasExtra, seatsOf, spendFactor, Lift, PARKING_LOT, PER_CAR, PER_CAR_SHARED, RUN_STEP, Resort, Run, BARE_CM, SNOW_GOOD, SNOW_MIN, SUMMER_FUN, SUNSET_OPEN, TRANSPORT, VIEW_MEAL, WayIn, sectionsRun, terraceSeats, viewBonus, bikeLineOffset, sharedLineOffset } from './resort';
 import { VIEW_FINE } from './scenery';
+import { SIGHTS, SightSpot, sightFancy, sightSpot } from './sights';
 import { PARK_FALLS, SELF_SERVICE, TIMED_SHARE } from './extras';
 import { hamletLink } from './village';
 import { Aim, LEG, Motive, WishDay, addLeg } from './wishes';
@@ -54,7 +55,7 @@ export interface SkiBus {
 }
 
 /** `sit` is on a bench, skis off; `inside` is indoors and not drawn. */
-export const POSE = { stand: 0, ski: 1, pole: 2, walk: 3, down: 4, sit: 5, inside: 6, bike: 7 } as const;
+export const POSE = { stand: 0, ski: 1, pole: 2, walk: 3, down: 4, sit: 5, inside: 6, bike: 7, stride: 8 } as const;
 
 export const SKILL_NAMES = ['Beginner', 'Intermediate', 'Advanced', 'Expert'];
 /** How the visitors divide by ability when the mountain has something for everyone. */
@@ -80,10 +81,22 @@ const HIKER_SHARE = [0.3, 0.35, 0.25, 0.1];
 /** And those who come with a bike, by how hard a trail they ride. */
 export const BIKER_NAMES = ['First-timer', 'Trail rider', 'Enduro rider', 'Downhiller'];
 const BIKER_SHARE = [0.15, 0.35, 0.33, 0.17];
+/** Of those who come for the cross-country track: how many of each fitness; and how long they stay, hours (a morning or an afternoon, not the day). */
+const NORDIC_SHARE = [0.3, 0.4, 0.22, 0.08];
+const NORDIC_STAY = [1.9, 1.7];
 
-export type ThoughtCode = 'great' | 'easy' | 'hard' | 'queue' | 'flat' | 'crowd' | 'stranded' | 'closed' | 'fall' | 'late' | 'value' | 'dear' | 'hungry' | 'full' | 'meal' | 'pricey' | 'rough' | 'smooth' | 'bumps' | 'cold' | 'powder' | 'slush' | 'thin' | 'wet' | 'lesson' | 'view' | 'murk' | 'deep' | 'nosnow' | 'walk' | 'lights' | 'apres' | 'hurt' | 'patrol' | 'slide' | 'roped' | 'village' | 'buswait' | 'parkfee' | 'ride' | 'park' | 'kids' | 'timed' | 'carry';
+export type ThoughtCode = 'great' | 'easy' | 'hard' | 'queue' | 'flat' | 'track' | 'climb' | 'skate' | 'tbar' | 'crowd' | 'stranded' | 'closed' | 'fall' | 'late' | 'value' | 'dear' | 'hungry' | 'full' | 'meal' | 'pricey' | 'rough' | 'smooth' | 'bumps' | 'cold' | 'powder' | 'slush' | 'thin' | 'wet' | 'lesson' | 'view' | 'murk' | 'deep' | 'nosnow' | 'walk' | 'lights' | 'apres' | 'hurt' | 'patrol' | 'slide' | 'roped' | 'village' | 'buswait' | 'parkfee' | 'ride' | 'park' | 'kids' | 'timed' | 'carry' | 'fun' | 'sunset';
 
 const sum4 = (d: number[]): number => d[0] + d[1] + d[2] + d[3];
+/** Things to see where the people on the map move about: round the ice, through the snow garden, out along the bridge. */
+/** Of the people who come to ski, the share on a snowboard, by level; and how much a snow park raises it. */
+export const BOARD_SHARE = [0.2, 0.3, 0.28, 0.2];
+const PARK_DRAWS_BOARDS = 1.25;
+/** What a drag lift costs someone on a board when they weigh the lifts against each other, and how a metre of pushing on the level weighs against a run. */
+const BOARD_DRAG = 0.45;
+const BOARD_FLAT_M = 180;
+const BOARD_AHEAD = 0.7;
+const MOVING: Partial<Record<string, boolean>> = { rink: true, kinder: true, bridge: true };
 /** What a second of walking down a path with the skis on the shoulder takes from someone who came to ski: about six points over ten minutes. */
 const CARRY_MOOD = 0.01;
 /** How much likelier someone is hurt on a stretch kept open with less snow than the patrol's mark: stones, grass, ice. */
@@ -95,6 +108,10 @@ const THOUGHT_TEXT: Record<ThoughtCode, (subject: string) => string> = {
   hard: (s) => `${s} was too steep for me`,
   queue: (s) => `The queue for ${s} is too long`,
   flat: (s) => `Too much pushing on the flat on ${s}`,
+  track: (s) => `Fresh tracks on ${s}: a fine round on thin skis`,
+  climb: (s) => `${s} climbs too hard for cross-country skis`,
+  skate: (s) => `One foot out of the binding and pushing: ${s} is too flat for a board`,
+  tbar: (s) => `A drag lift is hard work on a board: ${s}`,
   crowd: (s) => `${s} is too crowded`,
   stranded: (s) => `I could not get down from ${s}`,
   closed: (s) => `${s} stopped and left me waiting`,
@@ -134,9 +151,11 @@ const THOUGHT_TEXT: Record<ThoughtCode, (subject: string) => string> = {
   kids: (s) => `The little ones want to do ${s} again`,
   timed: (s) => `Raced the clock on ${s}`,
   carry: (s) => `No snow on ${s}: I walked down it with my skis on my shoulder`,
+  fun: (s) => `${s} was worth the stop`,
+  sunset: (s) => `The sun going down from ${s}: we stayed until it was gone`,
 };
 /** Which thoughts are complaints. */
-const BAD: Record<ThoughtCode, boolean> = { great: false, easy: true, hard: true, queue: true, flat: true, crowd: true, stranded: true, closed: true, fall: true, late: true, value: false, dear: true, hungry: true, full: true, meal: false, pricey: true, rough: true, smooth: false, bumps: false, cold: true, powder: false, slush: true, thin: true, wet: true, lesson: false, view: false, murk: true, deep: true, nosnow: true, walk: false, lights: false, apres: false, hurt: true, patrol: false, slide: true, roped: true, village: false, buswait: true, parkfee: true, ride: false, park: false, kids: false, timed: false, carry: true };
+const BAD: Record<ThoughtCode, boolean> = { fun: false, sunset: false, great: false, easy: true, hard: true, queue: true, flat: true, track: false, climb: true, skate: true, tbar: true, crowd: true, stranded: true, closed: true, fall: true, late: true, value: false, dear: true, hungry: true, full: true, meal: false, pricey: true, rough: true, smooth: false, bumps: false, cold: true, powder: false, slush: true, thin: true, wet: true, lesson: false, view: false, murk: true, deep: true, nosnow: true, walk: false, lights: false, apres: false, hurt: true, patrol: false, slide: true, roped: true, village: false, buswait: true, parkfee: true, ride: false, park: false, kids: false, timed: false, carry: true };
 
 /**
  * How much a run being new, or skied to death, weighs when choosing where to go next (utility; the
@@ -152,6 +171,18 @@ const FRESH = 0.8;
 const queuePain = (wait: number): number => wait / 1400 + Math.max(0, wait - 240) / 900;
 /** With a free table no further than this, someone who finds a terrace full goes on to it and says nothing, s. */
 const GO_ON_REACH = 900;
+/** People waiting by a lift that stands gather in a round of this radius beside its station, m. */
+const WAIT_ROUND = 9;
+/** How far to the side of the straight line someone on foot keeps, at most, m. */
+const WALK_APART = 1.8;
+/** People walking down a meadow (a piste in summer has no path to keep to) spread to this far from its middle, m. */
+const MEADOW_APART = 11;
+/** So many stretches gone over again, and someone on foot who sees nothing new to walk has had their walk. */
+const WALKED_OUT = 3;
+/** The same stretch the other way, where it can be taken both ways. */
+const backAlong = (net: Network, e: NetEdge): NetEdge | undefined => net.nodes[e.to].out.find((x) => x.run === e.run && x.to === e.from && x.i0 === e.i1 && x.who === e.who);
+/** One stretch of a path between two places, whichever way it is walked. */
+const stretchOf = (e: NetEdge): number => e.run!.id * 4096 + Math.min(e.i0, e.i1);
 const FRESH_LIFT = 2.4;
 /** Times down a run in a day until it has nothing new left (a visitor gets four to six descents in). */
 const STALE_AFTER = 1.5;
@@ -174,6 +205,12 @@ export class Guest {
   pose: number = POSE.stand;
   /** roll into the turn, radians */
   lean = 0;
+  /** just come onto a run from beside its line: how far off they still are, m, and how much of the way over is done, 0..1 (1: there) */
+  offX = 0;
+  offZ = 0;
+  over = 1;
+  /** the same as it is drawn: it follows */
+  rl = 0;
   /** the junction the guest is at or heading for */
   node = 0;
   lastNode = -1;
@@ -266,7 +303,9 @@ export class Guest {
   atCar = false;
   /** summer: came with a bike, and keeps to the bike trails */
   bike = false;
-  /** what they came to do: `SKI`, `FEET` (a walker) or `BIKE` */
+  /** came to ski, on a snowboard: no poles, so a level stretch is pushed along with one foot out, and a drag lift is a struggle; at home in a park and in deep snow */
+  board = false;
+  /** what they came to do: `SKI`, `FEET` (a walker), `BIKE`, or `XC` (the cross-country track) */
   kind = SKI;
   /** has said what they think of carrying the skis */
   carriedSaid = false;
@@ -277,6 +316,12 @@ export class Guest {
   lastStop = -1;
   /** summer: the views at the ends of trails they have walked out to today, by place */
   looked = new Set<number>();
+  /** on foot: the stretches of path walked today (see `stretchOf`), and how often they went over one of them again */
+  trod = new Set<number>();
+  again = 0;
+  /** a path too long for the time they have is walked part of the way and back: which, and after how many metres they turn */
+  turnOn: NetEdge | null = null;
+  turnAt = 0;
   /** the lifts ridden since the last place they were making for (see `LEG` in wishes.ts), and what they got on the last of them for */
   legs: number[] = [];
   motive = Motive.Ski;
@@ -295,6 +340,19 @@ export class Guest {
   rethought = 0;
   /** 0 warm .. 1 frozen through */
   cold = 0;
+  /** the thing to see or do they are at (a rink, a platform, a bridge), and the ones they have been to today */
+  at: Building | null = null;
+  been: Set<number> | null = null;
+  /** how high they stand, where it is not the ground (a deck, the ice): metres above the sea; NaN on the ground */
+  deck = NaN;
+  /** on foot: came up for what there is to see and a table with a view, not for the paths */
+  gazer = false;
+  /** how many things to see they mean to take in, and how many they have */
+  want = 1;
+  sights = 0;
+  /** sitting on at the table until the sun is down; or on the way to a table to do so */
+  staying = false;
+  forSunset = false;
   /** where they are eating */
   hut: Building | null = null;
   /** set down by a lift that was rebuilt or removed: needs a junction again */
@@ -597,12 +655,21 @@ export class People {
   /** summer: how many would come with a bike, by how hard a trail they ride; and how much each way in offers them */
   bikeDemand = [0, 0, 0, 0];
   private bikePull: number[][] = [];
+  /** those who would come for the cross-country tracks, by fitness; and what each way in has of them */
+  xcDemand = [0, 0, 0, 0];
+  private xcPull: number[][] = [];
   /** how many would come to walk, by how fit they are; and how much each way in offers them */
   footDemand = [0, 0, 0, 0];
   private footGate: number[][] = [];
   /** who came with a bike today, and how many times someone stood at the end of a trail to look at the view */
   bikersToday = 0;
   bikersYesterday = 0;
+  /** who came for the cross-country track: today so far, and yesterday */
+  nordicToday = 0;
+  nordicYesterday = 0;
+  /** of those who came to ski, how many on a snowboard: today so far, and yesterday */
+  boardersToday = 0;
+  boardersYesterday = 0;
   lookedToday = 0;
   lookedYesterday = 0;
   /** winter: how many times a skier pulled up at a hut's door or where runs part, today */
@@ -684,6 +751,25 @@ export class People {
   onTimed: ((g: Guest, run: Run) => void) | null = null;
   /** returns what the meal cost the guest */
   onMeal: ((g: Guest, b: Building) => number) | null = null;
+  /** who is at each thing to see or do now, and how many have been in today: nobody is counted who did not walk up to it */
+  readonly visiting = new Map<number, number>();
+  readonly visitedToday = new Map<number, number>();
+  private spots = new Map<number, (Guest | null)[]>();
+  /** set from outside: is this building's time of year here? */
+  inSeason: (b: Building) => boolean = () => true;
+  /** set from outside: someone pays at the till of a thing to see or do; returns what they paid */
+  onVisit: ((g: Guest, b: Building) => number) | null = null;
+  /** who sits on at each table for the sunset now; and, set from outside, supper for one of them when the sun is down (`fine`: there was a sunset to see) */
+  readonly sitting = new Map<number, number>();
+  onSupper: ((g: Guest, b: Building, fine: boolean) => void) | null = null;
+  /** set from outside: how clear the sky was as the sun went down today, 0..1 (-1 until it has) */
+  sunsetSky = -1;
+  /** of those who come on foot, the share who come for what there is to see and not for the paths */
+  gazers = 0;
+  /** people on foot who looked round the village on the mountain, today and yesterday */
+  sawOnFoot = 0;
+  sawOnFootYesterday = 0;
+  private static readonly SPOT: SightSpot = { x: 0, z: 0, y: NaN, hx: 0, hz: 1, pose: 'stand' };
   /** people eating at each hut now */
   readonly eating = new Map<number, number>();
   /** people on their way to a table at each place, who will want a seat when they get there */
@@ -698,6 +784,11 @@ export class People {
   private lunchFree: Record<number, Float32Array[]> = {};
   private lunchFull = false;
   private lunchKnown = false;
+  /** the rides that are not carrying, as last looked (every twenty seconds); empty while every lift carries */
+  private standing = '';
+  /** the way home without those rides, by kind, way in and level; worked out when someone needs it */
+  private homeNow = new Map<number, Float32Array>();
+  private homeThen = new Map<number, Float32Array>();
   private crowdAt = 0;
   /** what lies ahead of every place with the queues as they stand now (per level of skier; and for those on bikes), and the refreshes until it is next worked out */
   private ahead: Float32Array[] = [];
@@ -712,7 +803,7 @@ export class People {
    * The day as people feel it, set by the weather: rain 0..1 and the altitude it reaches up to,
    * how cold a day it is 0..1, sunshine 0..1, and how poor the visibility is 0..1.
    */
-  conditions = { rain: 0, rainTo: 0, cold: 0, sunny: 0, murk: 0 };
+  conditions = { rain: 0, rainTo: 0, cold: 0, sunny: 0, murk: 0, clear: 0 };
 
   private readonly resort: Resort;
   private readonly clock: Clock;
@@ -804,7 +895,7 @@ export class People {
 
   /** How much skiing (or, in summer, walking) there is to be had from the village, summed over the four kinds of visitor: 0 when nobody could do anything. */
   get offer(): number {
-    return sum4(this.demand) + sum4(this.footDemand) + sum4(this.bikeDemand);
+    return sum4(this.demand) + sum4(this.footDemand) + sum4(this.bikeDemand) + sum4(this.xcDemand);
   }
 
   /** Visitors expected over a whole day as things stand. */
@@ -816,11 +907,15 @@ export class People {
     return sum4(this.demand) * this.repute * this.pull + this.regulars;
   }
   get expectedWalk(): number {
-    return (sum4(this.footDemand) + sum4(this.bikeDemand)) * this.repute * this.walkPull;
+    return (sum4(this.footDemand) + sum4(this.bikeDemand)) * this.repute * this.walkPull + this.expectedNordic;
+  }
+  /** And of those: the ones who come for the cross-country track (they buy the track pass, whatever a lift ticket costs). */
+  get expectedNordic(): number {
+    return sum4(this.xcDemand) * this.repute;
   }
   /** Does anything lie ahead of this way in, for anyone? */
   gateLeads(gi: number): boolean {
-    return [this.gatePull, this.footGate, this.bikePull].some((p) => p[gi]?.some((v) => v > 0));
+    return [this.gatePull, this.footGate, this.bikePull, this.xcPull].some((p) => p[gi]?.some((v) => v > 0));
   }
   /** Those who would think of coming on an ordinary day at a fair price, whatever today is like: the pool a season pass is sold to. */
   get catchment(): number {
@@ -852,6 +947,9 @@ export class People {
     // what was known of the crowds was by the old junctions
     this.lunchKnown = false;
     this.lunchFree = {};
+    this.standing = '';
+    this.homeNow.clear();
+    this.homeThen.clear();
     this.waitAt = new Float32Array(0);
     this.near = new Float32Array(0);
     this.crowdAt = 0;
@@ -944,6 +1042,15 @@ export class People {
         }
       } else if (g.state === GuestState.Walk) {
         g.node = this.nearestNode(g.wx1, g.wz1);
+      } else if (g.state === GuestState.Eat && g.at && g.at.open && this.resort.buildings.includes(g.at)) {
+        // at something to see or do that still stands: they stay, and come out by its door as it is now
+        const way = net.edges.find((e) => e.kind === 'see' && e.hut === g.at);
+        if (way) g.node = way.to;
+        else {
+          this.unhook(g);
+          g.state = GuestState.Decide;
+          g.node = this.nearestNode(g.x, g.z);
+        }
       } else if (g.state === GuestState.Eat && (!g.hut || !g.hut.open || !this.resort.buildings.includes(g.hut))) {
         // (or they were looking round the village on the mountain: they carry on from where they stand)
         // the hut closed under them
@@ -1038,12 +1145,13 @@ export class People {
    * Look at the snow on every stretch of run and rope off those with too little. Returns the
    * names of runs that shut or reopened, for the news.
    *
-   * Ropes go up only at the morning's look (`morning`), before anyone is on the mountain, and on
-   * a run that has not been looked at yet. Called at any other time (the network was redrawn, an
-   * avalanche came down, the lights went on) the ropes can only come down: nobody is to find a
-   * rope across the run they are on because the day turned warm.
+   * At the morning's look (`morning`), before anyone is on the mountain, and on a run that has not
+   * been looked at yet, a rope is a rope: nobody passes. At the look every full hour (`hourly`) what
+   * has lost its snow since is closed too, but as a run shut by the owner's hand is: nobody is sent
+   * there any more, and whoever is above it with no other way still comes down. Called at any other
+   * time (the network was redrawn, an avalanche came down, the lights went on) ropes only come down.
    */
-  applySnow(snowAt: (x: number, z: number) => number, force = false, morning = false): { shut: string[]; opened: string[] } {
+  applySnow(snowAt: (x: number, z: number) => number, force = false, morning = false, hourly = false): { shut: string[]; opened: string[] } {
     this.snowAt = snowAt;
     const net = this.net;
     const shut: string[] = [];
@@ -1072,11 +1180,13 @@ export class People {
       if (fresh) r.bare = new Uint8Array(r.count);
       const flags = r.bare!;
       const keep = r.rule === 'ski';
+      // (what the morning roped off; the rest that is found bare was closed during the day)
+      const early = fresh ? null : flags.slice();
       for (let i = 0; i < r.count; i++) {
         d[i] = this.resort.runDepth(r, i, snowAt);
         const none = d[i] < SNOW_MIN;
         // (on a run the owner keeps open nothing is roped off: what is marked is the bare ground, where people walk)
-        flags[i] = keep ? (d[i] < BARE_CM ? 2 : 0) : none && (fresh || flags[i]) ? 1 : 0;
+        flags[i] = keep ? (d[i] < BARE_CM ? 2 : 0) : none && (fresh || hourly || flags[i]) ? 1 : 0;
       }
       // On a run the snow decides for, what has lost its snow is roped off (1), however short: nobody
       // is sent across bare ground. Only where the owner has said so is a short stretch walked
@@ -1095,8 +1205,12 @@ export class People {
           i = j;
         }
       }
+      // closed since the morning (3), and there the ground itself is bare (4): walked by those who still have to come down it
+      if (early && !keep) for (let i = 0; i < r.count; i++) if (flags[i] === 1 && early[i] !== 1) flags[i] = d[i] < BARE_CM ? 4 : 3;
       depths.set(r.id, d);
     }
+    /** something was closed since the morning */
+    let late = false;
     for (const e of net.edges) {
       if (e.kind !== 'run') continue;
       const run = e.run!;
@@ -1114,17 +1228,21 @@ export class People {
       // the barest place on the stretch, and whether the morning found any of it too bare to ski
       let snow = Infinity;
       let bare = false;
+      let since = false;
       let afoot = 0;
       let points = 0;
       for (let i = e.i0; i <= e.i1 && i < d.length; i++) {
         if (d[i] < snow) snow = d[i];
         if (flags[i] === 1) bare = true;
+        if (flags[i] >= 3) since = true;
         if (flags[i] === 2) afoot++;
         points++;
       }
       const was = e.shut;
-      if (e.soft !== run.closed) changed = true;
-      e.soft = run.closed;
+      const soft = run.closed || since;
+      if (since) late = true;
+      if (e.soft !== soft) changed = true;
+      e.soft = soft;
       // a run the owner keeps open is skied whatever lies on it: thin cover is skied, and bare ground is walked
       const kept = run.rule === 'ski';
       const carry = points > 0 ? afoot / points : 0;
@@ -1133,11 +1251,11 @@ export class People {
       // in the evening a run without lights is as shut as one without snow
       // and one under avalanche snow, or under a slope that is about to let go, is shut whatever lies on it
       e.shut = (bare && !kept) || (this.evening && !(run.lights && run.lightsOn)) || this.resort.avalanches.blocks(run, e.i0, e.i1);
-      e.thin = bare || snow < SNOW_MIN ? 1 : Math.max(0, Math.min(1, (SNOW_GOOD - snow) / (SNOW_GOOD - SNOW_MIN)));
+      e.thin = bare || since || snow < SNOW_MIN ? 1 : Math.max(0, Math.min(1, (SNOW_GOOD - snow) / (SNOW_GOOD - SNOW_MIN)));
       if (e.shut !== was) changed = true;
       run.snow = Math.min(run.snow, snow);
       run.walked += e.length * carry;
-      if (bare && !kept) {
+      if ((bare || since) && !kept) {
         run.shutLength += e.length;
         run.roped!.push([e.i0 * RUN_STEP, Math.min(run.length, e.i1 * RUN_STEP)]);
       } else run.thin = Math.max(run.thin, e.thin);
@@ -1166,12 +1284,17 @@ export class People {
       solveNetwork(net);
       this.aheadIn = 0;
       this.lunchKnown = false;
+      this.homeNow.clear();
+      this.homeThen.clear();
       this.measureDemand(this.evening ? this.eveningDemand : this.demand);
       // anyone with a plan that crosses a roped-off stretch thinks again
-      for (const g of this.guests) if (g.path.some((e) => e.shut)) g.path.length = 0;
+      for (const g of this.guests) if (g.path.some((e) => e.shut || (hourly && e.kind === 'run' && e.soft))) g.path.length = 0;
       // and a lift that leads only to what is roped off has nobody to carry (the evening's lifts are another matter)
       if (!this.evening) {
-        this.resort.setNeeded(liftNeeds(net));
+        const needed = liftNeeds(net);
+        // (closed during the day: the lifts that turn go on turning, for the people who are up there)
+        if (late) for (const l of this.resort.lifts) if (!l.idle) needed.add(l.id);
+        this.resort.setNeeded(needed);
         this.doors();
       }
     }
@@ -1279,11 +1402,18 @@ export class People {
     const fun = Math.min(4, this.resort.buildings.filter((b) => b.open && SUMMER_FUN.includes(b.kind)).length);
     const pull = net.gates.map(() => [0, 0, 0, 0]);
     this.footGate = pull;
+    let gazeSum = 0;
+    let allSum = 0;
     for (let k = 0; k < 4; k++) {
       let km = 0;
       let lifts = 0;
       let top = w.village.y;
       let view = 0;
+      /** what there is to ride up for and look at: the best table with a view, the things to see, the village on the mountain */
+      let table = 0;
+      let lures = 0;
+      let hamlet = false;
+      const sights = new Set<number>();
       const counted = new Set<number>();
       if (F) net.gates.forEach((gate, gi) => {
         const home = F.homes[gi][k];
@@ -1312,6 +1442,13 @@ export class People {
             } else if (e.kind === 'lift') {
               lifts++;
               ownLifts++;
+            } else if (e.kind === 'eat') table = Math.max(table, sightGain(e, net.summer));
+            else if (e.kind === 'see') {
+              if (!e.hut) hamlet = true;
+              else if (!sights.has(e.hut.id)) {
+                sights.add(e.hut.id);
+                lures += sightGain(e, net.summer);
+              }
             }
             if (!seen[e.to]) {
               seen[e.to] = 1;
@@ -1321,11 +1458,18 @@ export class People {
             }
           }
         }
-        pull[gi][k] = ownLifts && own > 0.05 ? Math.max(1e-3, F.appeal[k][gate.node]) : 0;
+        pull[gi][k] = ownLifts && (own > 0.05 || F.lure[k][gate.node] > 0.02) ? Math.max(1e-3, F.appeal[k][gate.node] + F.lure[k][gate.node]) : 0;
       });
       // paths to walk, somewhere to sit down, height, and the best view the lifts and paths lead to
-      this.footDemand[k] = lifts && km > 0.05 ? HIKER_SHARE[k] * (45 + 110 * Math.sqrt(km) + 24 * huts + 20 * fun + (top - w.village.y) / 18 + 130 * viewBonus(view)) * (1 + this.trade.walkers + boost.walkers) : 0;
+      const walks = lifts && km > 0.05 ? 45 + 110 * Math.sqrt(km) + 24 * huts + 20 * fun + (top - w.village.y) / 18 + 130 * viewBonus(view) : 0;
+      // People who do not ski ride up all the same, for a table with a view, a platform, a bridge, the old village.
+      // On a skiing day they are a crowd of their own; in summer they are the walkers, and only the village brings more.
+      const gaze = lifts ? (net.summer ? (hamlet ? 70 : 0) : 260 * table + 60 * Math.min(1.5, lures) + (hamlet ? 150 : 0)) : 0;
+      this.footDemand[k] = HIKER_SHARE[k] * (walks + gaze) * (1 + this.trade.walkers + boost.walkers);
+      gazeSum += HIKER_SHARE[k] * gaze;
+      allSum += HIKER_SHARE[k] * (walks + gaze);
     }
+    this.gazers = allSum > 0 ? gazeSum / allSum : 0;
     // those who come with a bike: for the trails of their own level that a lift carries them up to
     const B = net.bike;
     const bpull = net.gates.map(() => [0, 0, 0, 0]);
@@ -1370,6 +1514,53 @@ export class People {
       this.bikeDemand[k] = lifts && km > 0.15 ? BIKER_SHARE[k] * (15 + 95 * Math.sqrt(km)) : 0;
     }
     this.bikePull = bpull;
+    // those who come for the cross-country track: for the kilometres of it they can ski from where they arrive
+    // (a stretch above them counts for half), and a little more where there is somewhere on the way to sit down
+    const X = net.xc;
+    const xpull = net.gates.map(() => [0, 0, 0, 0]);
+    for (let k = 0; k < 4; k++) {
+      let km = 0;
+      let huts = 0;
+      if (X) {
+        const counted = new Set<number>();
+        const doors = new Set<Building>();
+        net.gates.forEach((gate, gi) => {
+          const home = X.homes[gi][k];
+          const seen = new Uint8Array(net.nodes.length);
+          const stack = [gate.node];
+          seen[gate.node] = 1;
+          let own = 0;
+          while (stack.length) {
+            const n = stack.pop()!;
+            for (const e of net.nodes[n].out) {
+              if ((e.who && !(e.who & XC)) || !isFinite(home[e.to])) continue;
+              if (e.kind === 'run') {
+                if (e.shut || e.cls > k + 1) continue;
+                // (each stretch once: it is skied both ways)
+                if (!e.back) {
+                  own += e.length / 1000;
+                  if (!counted.has(e.id)) {
+                    counted.add(e.id);
+                    km += ((e.cls > k ? 0.5 : 1) * e.length) / 1000;
+                  }
+                }
+              } else if (e.kind === 'eat') {
+                if (e.hut!.open && !doors.has(e.hut!)) doors.add(e.hut!);
+                continue;
+              } else if (e.kind === 'see') continue;
+              if (!seen[e.to]) {
+                seen[e.to] = 1;
+                stack.push(e.to);
+              }
+            }
+          }
+          xpull[gi][k] = own > 0.2 ? Math.max(1e-3, X.appeal[k][gate.node]) : 0;
+        });
+        huts = doors.size;
+      }
+      this.xcDemand[k] = km > 0.4 ? NORDIC_SHARE[k] * (20 + 80 * Math.sqrt(km)) * (1 + 0.08 * Math.min(3, huts)) : 0;
+    }
+    this.xcPull = xpull;
   }
 
   // ---------------------------------------------------------------------------------------
@@ -1404,8 +1595,19 @@ export class People {
     this.sawToday = 0;
     this.bikersYesterday = this.bikersToday;
     this.bikersToday = 0;
+    this.boardersYesterday = this.boardersToday;
+    this.boardersToday = 0;
+    this.nordicYesterday = this.nordicToday;
+    this.nordicToday = 0;
     this.lookedYesterday = this.lookedToday;
     this.lookedToday = 0;
+    this.sawOnFootYesterday = this.sawOnFoot;
+    this.sawOnFoot = 0;
+    this.visiting.clear();
+    this.visitedToday.clear();
+    this.spots.clear();
+    this.sitting.clear();
+    this.sunsetSky = -1;
     this.pausedToday = 0;
     this.moodSum = 0;
     this.moodN = 0;
@@ -1554,6 +1756,8 @@ export class People {
             else {
               g.state = GuestState.Ski;
               g.pose = POSE.ski;
+              // (they fell out in a turn, and with no speed there is no turn: from there back onto their line by degrees)
+              g.over = -1;
             }
           }
           break;
@@ -1564,7 +1768,13 @@ export class People {
           break;
         case GuestState.Eat:
           g.timer -= h;
-          if (g.timer <= 0) this.fed(g);
+          if (g.at) {
+            if (g.timer <= 0) this.comeOut(g);
+            else if (MOVING[g.at.kind]) this.placeAt(g, g.at);
+          } else if (g.staying) {
+            // until the sun is down, and a little longer
+            if (hour >= sunsetHour(this.clock.green) + 0.25 || hour < 6) this.supperOver(g);
+          } else if (g.timer <= 0) this.fed(g);
           break;
         case GuestState.Bus:
           this.onBus(g, h);
@@ -1614,9 +1824,45 @@ export class People {
     return (this.lunchFree[kind] ??= lunchWithRoom(net, (b) => this.full(b), kind));
   }
 
+  /**
+   * The way home as things stand this minute. While every lift carries it is the tables' own. With a
+   * lift standing (shut, held by the wind, a stretch of it switched off) it is reckoned without that
+   * ride: whoever can get down another way does, and nobody sets off for a lift that is not turning.
+   */
+  private homeAsIs(kind: number, gate: number, k: number, tables: Float32Array): Float32Array {
+    if (!this.standing) return tables;
+    const key = (gate * 8 + kind) * 4 + k;
+    let t = this.homeNow.get(key);
+    if (!t) this.homeNow.set(key, (t = homeAsItStands(this.net, kind, k, this.net.gates[gate].node)));
+    return t;
+  }
+
+  /** The same with the queues as they stand, for those on foot or on a bike, who mostly ride down. Reckoned afresh every twenty seconds, for those who ask. */
+  private homeQueued(kind: number, gate: number, k: number): Float32Array {
+    const key = (gate * 8 + kind) * 4 + k;
+    let t = this.homeThen.get(key);
+    if (!t) {
+      const wait = (e: NetEdge): number => this.lifts.get(e.lift!.id)?.waitFor(e.s0, e.s1 < e.s0) ?? 0;
+      this.homeThen.set(key, (t = homeAsItStands(this.net, kind, k, this.net.gates[gate].node, wait)));
+    }
+    return t;
+  }
+
+  /** Which rides stand still: looked at with the crowds, and the ways home reckoned afresh when it changes. */
+  private lookAtLifts(): void {
+    let sig = '';
+    for (const e of this.net.edges) if (e.kind === 'lift' && !carrying(e)) sig += `${e.id},`;
+    if (sig === this.standing) return;
+    this.standing = sig;
+    this.homeNow.clear();
+    this.homeThen.clear();
+  }
+
   /** Where the crowds are, looked at every twenty seconds: who is walking to which table, and the queues at each junction. */
   private crowds(): void {
     const net = this.net;
+    this.lookAtLifts();
+    this.homeThen.clear();
     this.bound.clear();
     for (const lr of this.lifts.values()) {
       lr.coming.length = 0;
@@ -1840,7 +2086,7 @@ export class People {
     let bestU = 0;
     for (let pass = 0; pass < 2 && best < 0; pass++) {
       for (let gi = 0; gi < n; gi++) {
-        const p = (kind === BIKE ? this.bikePull : kind === FEET ? this.footGate : this.gatePull)[gi]?.[skill] ?? 0;
+        const p = (kind === BIKE ? this.bikePull : kind === FEET ? this.footGate : kind === XC ? this.xcPull : this.gatePull)[gi]?.[skill] ?? 0;
         if (p <= 0) continue;
         // (second look: every car park is full, and the car goes to the field down the valley, its people coming up by shuttle)
         if (how === 'car' && pass === 0 && this.gateCars[gi] >= this.ways[gi].places * share) continue;
@@ -1881,11 +2127,14 @@ export class People {
     const skiers = sum4(d) * Math.max(1e-6, this.pull) + (this.evening ? 0 : this.regulars / Math.max(0.1, this.repute));
     const walkers = this.evening ? 0 : sum4(this.footDemand) * Math.max(1e-6, this.walkPull);
     const bikes = this.evening || !this.net.bike ? 0 : sum4(this.bikeDemand) * Math.max(1e-6, this.walkPull);
-    const pick = walkers + bikes > 0 ? this.rnd() * (skiers + walkers + bikes) : Infinity;
-    const kind = pick < bikes ? BIKE : pick < bikes + walkers ? FEET : SKI;
+    // (and for the cross-country track, while its tracks are set; not from a bed up on the mountain)
+    const nordic = this.evening || !this.net.xc || (from && from.node >= 0) ? 0 : sum4(this.xcDemand);
+    const pick = walkers + bikes + nordic > 0 ? this.rnd() * (skiers + walkers + bikes + nordic) : Infinity;
+    const kind = pick < bikes ? BIKE : pick < bikes + walkers ? FEET : pick < bikes + walkers + nordic ? XC : SKI;
     const bike = kind === BIKE;
     if (kind === BIKE) d = this.bikeDemand;
     else if (kind === FEET) d = this.footDemand;
+    else if (kind === XC) d = this.xcDemand;
     const sum = sum4(d);
     if (sum <= 0) return;
     let r = this.rnd() * sum;
@@ -1900,7 +2149,13 @@ export class People {
     g.bike = bike;
     g.kind = kind;
     if (bike) this.bikersToday++;
+    if (kind === XC) this.nordicToday++;
     if (kind === SKI) this.today.skiers = (this.today.skiers ?? 0) + 1;
+    // some of those who come to ski come with a board: fewest among the experts, more of everyone where there is a park to ride
+    if (kind === SKI && this.rnd() < BOARD_SHARE[skill] * (this.resort.runs.some((r) => r.feature === 'park' && r.use === 'ski' && !r.closed) ? PARK_DRAWS_BOARDS : 1)) {
+      g.board = true;
+      this.boardersToday++;
+    }
     g.look = Math.floor(this.rnd() * 997);
     const a = this.rnd() * Math.PI * 2;
     g.came = how;
@@ -1930,7 +2185,11 @@ export class People {
     g.mood = 56 + this.rnd() * 16;
     g.arrived = this.clock.time;
     // the keen stay longest; nobody stays past the last lift
-    const stay = this.evening ? 1.5 + this.rnd() * 1.4 : 3.4 + this.rnd() * 2.6 + skill * 0.35;
+    // of those on foot, some came up to look and to sit down somewhere with a view: lunch is half the point, and
+    // when they have seen what they came for they ride down (a long lift takes a good part of the day as it is)
+    g.gazer = kind === FEET && this.rnd() < this.gazers;
+    g.want = 1 + (this.rnd() < 0.55 ? 1 : 0) + (this.rnd() < 0.2 ? 1 : 0);
+    const stay = this.evening ? 1.5 + this.rnd() * 1.4 : kind === XC ? NORDIC_STAY[0] + this.rnd() * NORDIC_STAY[1] + skill * 0.3 : 3.4 + this.rnd() * 2.6 + skill * 0.35;
     const untilClose = ((this.evening ? EVENING_CLOSE : CLOSE_HOUR) + 0.15 - this.clock.hour) * SECONDS_PER_HOUR;
     g.evening = this.evening;
     g.leaveAt = this.clock.time + Math.min(stay * SECONDS_PER_HOUR, untilClose);
@@ -1939,9 +2198,13 @@ export class People {
     // evening skiers have had their supper, or will have it after
     g.hunger = this.evening ? this.rnd() * 0.5 : this.rnd() * 0.45 + Math.max(0, this.clock.hour - 10.5) * 0.12;
     g.budget = 14 + this.rnd() * 44 + skill * 4;
+    if (g.gazer) {
+      g.hunger = Math.max(g.hunger, 0.56 + this.rnd() * 0.3);
+      g.budget += 25;
+    }
     // a village up on the mountain is half the reason some people come: most of the walkers, a good many skiers
     // (more of them, the better the lifts serve the way up to it)
-    g.curious = this.net.square >= 0 && this.rnd() < (kind !== SKI ? 0.8 : 0.45) * this.squareLink;
+    g.curious = kind !== XC && this.net.square >= 0 && (g.gazer || this.rnd() < (kind !== SKI ? 0.8 : 0.45) * this.squareLink);
     this.guests.push(g);
     this.today.visitors++;
     if (this.evening) this.eveningVisitors++;
@@ -2043,6 +2306,7 @@ export class People {
       this.leaveTable(g);
       g.pose = POSE.stand;
     }
+    if (g.at) this.comeOut(g, false);
     const lr = g.lift;
     if (!lr) return;
     if (g.state === GuestState.Queue) {
@@ -2134,6 +2398,10 @@ export class People {
       lr.waitNow += (g.wait - lr.waitNow) * 0.08;
       g.rides++;
       this.today.rides++;
+      if (g.board && lr.type.family === 'drag') {
+        g.mood -= 1.2;
+        if (this.rnd() < 0.2) this.think(g, 'tbar', L.name);
+      }
       if (addLeg(g.legs, L.id, station, g.wait, this.clock.time)) g.passedLegs = Math.max(0, g.passedLegs - 1);
       g.rethought = 0;
       g.afoot = 0;
@@ -2217,7 +2485,14 @@ export class People {
         this.think(g, 'closed', lr.lift.name);
         g.mood -= 4;
       }
+      // They step out of the queue where they stand: at the station they were waiting at, with no plan
+      // left. (Joining a queue files someone under the place the ride leads to. Left there, they chose
+      // their next thing as if they had ridden, and set off for it on foot: from the bottom station
+      // straight up the mountain, in a line.)
+      const at = this.net.stationNode(lr.lift, g.station);
       this.unhook(g);
+      g.node = at;
+      g.path.length = 0;
       g.state = GuestState.Decide;
       g.lastNode = -1;
     }
@@ -2227,7 +2502,7 @@ export class People {
   // choosing
 
   /** scratch for choosing: what can be done from here, and how far the walk to it is */
-  private acts: { e: NetEdge; walk: number; node: number; u: number; nest: number }[] = [];
+  private acts: { e: NetEdge; walk: number; node: number; u: number; nest: number; turn: number }[] = [];
   /** for checks: called with what a guest has to choose from and what each is worth to them (NaN: not for them), before they choose */
   probe: ((g: Guest, acts: readonly { e: NetEdge; walk: number; u: number }[]) => void) | null = null;
   private via: (NetEdge | null)[] = [];
@@ -2250,7 +2525,7 @@ export class People {
       for (const e of net.nodes[n].out) {
         if (e.kind !== 'walk') {
           // a stretch without snow is roped off
-          if (!e.shut) acts.push({ e, walk: this.wtime[n], node: n, u: 0, nest: 1 });
+          if (!e.shut) acts.push({ e, walk: this.wtime[n], node: n, u: 0, nest: 1, turn: 0 });
           continue;
         }
         if (this.stamp[e.to] === gen) continue;
@@ -2284,10 +2559,17 @@ export class People {
       g.bike = false;
       g.kind = FEET;
     }
+    if (g.kind === XC && (!net.xc || !isFinite(net.xc.homes[g.gate][k][g.node]))) {
+      // the tracks are gone from under them (the trail was shut, or given another use): skis off, and out by the road
+      this.leave(g);
+      return;
+    }
     const T: Tables = tablesOf(net, g.kind);
     const mode = g.kind;
     const skier = g.kind === SKI;
     const home = T.homes[g.gate][k];
+    /** the same with the lifts as they stand this minute: a ride that is not carrying is no way home */
+    const homeNow = this.homeAsIs(g.kind, g.gate, k, home);
     // a plan in hand: carry on with it while it still holds
     if (g.path.length) {
       const e = g.path[g.path.length - 1];
@@ -2313,9 +2595,24 @@ export class People {
       g.path.length = 0;
     }
     const closing = !this.liftsOpen && this.clock.hour >= CLOSE_HOUR;
-    if (!g.goingHome && (closing || g.mood < 14 || g.hunger > 1.5 || g.cold > 1.15 || now + home[g.node] * 1.2 + 100 >= g.leaveAt)) g.goingHome = true;
+    // (time to go: reckoned by the way that is there now, on foot where the lift down stands, so that they set off in time for it)
+    if (!g.goingHome && (closing || g.mood < 14 || g.hunger > 1.5 || g.cold > 1.15 || now + (isFinite(homeNow[g.node]) ? homeNow[g.node] : home[g.node]) * 1.2 + 100 >= g.leaveAt)) g.goingHome = true;
+    // (where nothing is walked, someone on foot who has had the look and the table they rode up for goes down again)
+    if (!g.goingHome && g.kind === FEET && net.strollOnly && g.sights >= g.want) g.goingHome = true;
     if (g.goingHome && g.node === mine) {
-      // the day is over, the village is not: a bite or a glass at a villager's table before the drive home
+      // the day is over, the village is not: the baths, the rink, the coaster by the car park
+      if (g.mood > 30 && this.clock.hour < 18.3 && !g.evening) {
+        this.gather(g.node);
+        for (const a of this.acts) {
+          const b = a.e.kind === 'see' ? a.e.hut : null;
+          if (!b || a.walk > 300 || !this.goesIn(g, b, a.walk, a.e.time)) continue;
+          g.stuck = 0;
+          this.route(g, a.node, a.e);
+          this.take(g, g.path.pop()!);
+          return;
+        }
+      }
+      // and a bite or a glass at a villager's table before the drive home
       if (!g.strolled) {
         g.strolled = true;
         if (g.mood > 30 && g.cold < 1.15 && this.clock.hour < 18.3) {
@@ -2351,7 +2648,8 @@ export class People {
     if (!g.goingHome) {
       const appeal = T.appeal[k];
       // what lies ahead with the queues as they stand: a long queue at the foot of a run takes from what the run is worth
-      const now_ = (g.kind === BIKE ? this.aheadBike : g.kind === FEET ? this.aheadFoot : this.ahead)[k];
+      // (nobody queues on a cross-country track: what lies ahead there is what the tables say)
+      const now_ = g.kind === XC ? undefined : (g.kind === BIKE ? this.aheadBike : g.kind === FEET ? this.aheadFoot : this.ahead)[k];
       const worth = now_ && now_.length === net.nodes.length ? now_ : appeal;
       // (the way to lunch leaves out the places that are full, once any is)
       const lunch = g.hunger > 0.8 && !g.bike ? this.lunchRoom(g.kind)[k] : T.food[k];
@@ -2368,6 +2666,8 @@ export class People {
         }
       }
       const see = T.sight[k];
+      const lure = T.lure[k];
+      const luring = mode === FEET && !!lure && lure.length === net.nodes.length && g.sights < g.want;
       const drawn = g.curious && !g.sawVillage && see && isFinite(see[g.node]) ? 0.7 : 0;
       let best = -Infinity;
       let n = 0;
@@ -2382,9 +2682,15 @@ export class People {
       /** the lift that would have been worth most but for its queue, and what it would have been worth */
       let shy: (typeof acts)[number] | null = null;
       let shyWorth = -Infinity;
+      /** a table they would stop at for the sunset */
+      let duskAt: (typeof acts)[number] | null = null;
       for (const a of acts) {
         const e = a.e;
         a.u = NaN;
+        a.turn = 0;
+        /** how long it takes, and where it leaves them */
+        let took = timeOf(e, k);
+        let ends = e.to;
         let pain = 0;
         /** seconds standing in a queue before it begins: time like any other */
         let lag = 0;
@@ -2393,9 +2699,11 @@ export class People {
         if (e.kind === 'eat') {
           const b = e.hut!;
           const t = BUILDING_TYPES[b.kind];
-          if (g.hunger < 0.5 || !b.open || t.drink) continue;
+          // on a clear evening a table that looks west is somewhere to stop for the last hour, hungry or not
+          const dusk = b.open && !t.drink && this.stopsForSunset(g, b);
+          if ((g.hunger < 0.5 && !dusk) || !b.open || t.drink) continue;
           const price = this.mealPrice(b);
-          if (price > g.budget) continue;
+          if (price > g.budget && !dusk) continue;
           const taken = this.tablesTaken(a);
           if (taken >= seatsOf(b)) {
             if (g.hunger > 0.85) fullSeen = b;
@@ -2408,11 +2716,21 @@ export class People {
           // with another place to go to, a terrace that is filling up puts people off: the last tables are the ones by
           // the door and the wait for the food is long (where it is the only place, they take what there is)
           if (rooms > 1) u -= Math.max(0, taken / seatsOf(b) - 0.6) * 1.4;
+          if (dusk) {
+            u = Math.max(u, 2.1);
+            duskAt = a;
+          }
         } else if (e.kind === 'see') {
-          // a look round the village on the mountain: once, by those who came meaning to, with time in hand
-          if (!drawn) continue;
           if (now + a.walk + e.time + home[e.to] * 1.2 + 60 > g.leaveAt) continue;
-          u = 2.3 + this.conditions.sunny * 0.5 - this.conditions.rain * 0.7 - this.conditions.cold * 0.4 * g.cold;
+          if (e.hut) {
+            // something to see or do on the way: once, by those it is for, with time in hand
+            if (!this.goesIn(g, e.hut, a.walk, e.time)) continue;
+            u = 2.3 - this.conditions.rain * 0.4;
+          } else {
+            // a look round the village on the mountain: once, by those who came meaning to
+            if (!drawn) continue;
+            u = 2.3 + this.conditions.sunny * 0.5 - this.conditions.rain * 0.7 - this.conditions.cold * 0.4 * g.cold;
+          }
         } else if (e.kind === 'run') {
           /** a path, to someone who came to ski: walked with the skis on the shoulder */
           const carried = skier && (e.who !== SKI || e.carry >= 0.5);
@@ -2420,27 +2738,59 @@ export class People {
           // nobody shuffles over to a scrap of piste that only leads back to where they stand
           // (a minute's walk away at most: the far end of a nursery slope is not "where they stand")
           if (a.walk > 0 && this.stamp[e.to] === this.gen && this.wtime[e.to] < 60) continue;
+          // Nor does anybody who came to ski walk up beside a piste to ski its last stretch down to a place they could have
+          // walked straight to sooner: from the car park to the middle of a run, skis on, and down to the lift next to the car park.
+          // (Uphill in ski boots counts double, and has to be worth a minute more.)
+          if (skier && a.walk > 0 && this.stamp[e.to] === this.gen) {
+            const from = net.nodes[a.node];
+            const climbs = this.resort.world.heightAt(from.x, from.z) > this.resort.world.heightAt(g.x, g.z) + 3;
+            if (this.wtime[e.to] <= a.walk * (climbs ? 2 : 1) + timeOf(e, k) + (climbs ? 60 : 0)) continue;
+          }
           const run = e.run!;
           if (carried) {
             // only to get somewhere: down to a lift, to a table, home
             trudges++;
             u = -0.3 - timeOf(e, k) / 240;
           } else if (!skier) {
-            // not a long walk that would end after dark; and nobody walks the same path twice in a day
-            if (now + a.walk + timeOf(e, k) + home[e.to] > g.leaveAt + 900) continue;
+            // not a long walk that would end after dark: on foot, out along it as far as there is time for, and back
+            if (now + a.walk + timeOf(e, k) + home[e.to] > g.leaveAt + 900) {
+              if (g.kind !== FEET || g.bike || !run.trail || g.trod.has(stretchOf(e))) continue;
+              const back = backAlong(net, e);
+              if (!back) continue;
+              const whole = timeOf(e, k) + timeOf(back, k);
+              const free = Math.min(g.leaveAt - now - a.walk - home[e.from] * 1.2 - 120, SECONDS_PER_HOUR * (1 + 1.5 * ((g.id * 0.7548776662) % 1)));
+              if (free < SECONDS_PER_HOUR / 2) continue;
+              a.turn = Math.min(0.9, free / whole) * e.length;
+              took = (a.turn / e.length) * whole;
+              ends = e.from;
+            }
             // (a path with a view is the one to take)
-            if (g.bike) {
+            if (g.kind === XC) {
+              // a track to ski: out along it, and gladly on to where it leads; the way back comes of itself
+              u = trackLiking(k, e.cls) * stretchWorth(e) * (1 + 0.5 * (run.scenery - 0.3)) * (1 - 0.5 * this.conditions.rain) + (g.seen.has(run.id) ? -0.2 : 0.3);
+              if (e.to === g.lastNode) u -= 0.6;
+            } else if (g.bike) {
               // a trail to ride: as a skier takes a piste, and gladly more than once
               u = liking(k, e.cls) * stretchWorth(e) * 1.3 * (1 - 0.5 * this.conditions.rain) + (g.seen.has(run.id) ? -0.1 : 0.3);
             } else {
-              u = hikeLiking(k, e.cls) * stretchWorth(e) * (1 + 0.7 * (run.scenery - 0.3)) * (1 - 0.6 * this.conditions.rain) + (g.seen.has(run.id) ? -0.6 : 0.25);
+              u = hikeLiking(k, e.cls) * stretchWorth(e) * (a.turn ? Math.min(1, (a.turn * 1.5) / e.length) : 1) * (1 + 0.7 * (run.scenery - 0.3)) * (1 - 0.6 * this.conditions.rain);
+              // Nobody walks the same stretch over and over: it is walked again only to get somewhere. A new one
+              // pulls, and most of all the one that goes on from where they are: a path once begun is walked on,
+              // not left at the first crossing for the scrap of another.
+              if (g.trod.has(stretchOf(e))) u = -1.2;
+              else {
+                u += 0.25 * Math.min(1, e.length / 300);
+                if (run.id === g.lastRun && a.walk === 0 && e.to !== g.lastNode) u += 0.6;
+              }
               // a view where the trail ends is somewhere to walk out to, once
-              if (e.vista > 0 && !g.looked.has(e.to)) u += 0.9 * e.vista * (0.4 + 0.6 * this.conditions.sunny);
+              if (e.vista > 0 && !a.turn && !g.looked.has(e.to)) u += 0.9 * e.vista * (0.4 + 0.6 * this.conditions.sunny);
               // (nobody turns on their heel in the middle of a path to walk back the way they came)
               if (e.to === g.lastNode) u -= 0.8;
             }
           } else {
             u = this.liking(g, e) * stretchWorth(e);
+            // (on a board, what is too flat to glide over is pushed along with one foot out)
+            if (g.board && e.flat > 0) u -= Math.min(1.2, e.flat / BOARD_FLAT_M);
             // (part of it bare and walked: worth that much less, and the walk is a walk)
             if (e.carry > 0) u = u * (1 - e.carry) - e.carry * 1.2;
             // a run not yet skied today pulls; one skied over and over palls, which is what sends people on to the next lift
@@ -2491,8 +2841,16 @@ export class People {
           if (skier) u += FRESH_LIFT * (0.5 - this.wearAbove(g, e.to));
           // nobody who came to ski sits on a chair going down while there is a piste to take instead
           if (skier && e.s1 < e.s0 && lr.type.family === 'chair') u -= CHAIR_DOWN_RELUCTANCE;
+          // a drag lift with a board between the legs: taken where there is nothing better
+          if (g.board && lr.type.family === 'drag') u -= BOARD_DRAG;
+          // nor one from whose top every run of theirs begins with a push along the level
+          if (g.board && e.s1 > e.s0) u -= BOARD_AHEAD * this.flatAbove(k, e.to);
         }
-        u += later(timeOf(e, k) + a.walk + lag) * worth[e.to] - a.walk / 600;
+        // (what lies beyond a stretch they have walked is for the most part what they have had already: the tables do not know that)
+        const had = mode === FEET && e.kind === 'run' && !g.bike && g.trod.has(stretchOf(e));
+        u += later(took + a.walk + lag) * worth[ends] * (had ? 0.4 : 1) - a.walk / 600;
+        // someone on foot who has not yet had their fill of looking leans toward what there is to see
+        if (luring && e.kind !== 'see') u += later(timeOf(e, k) + a.walk + lag) * lure[e.to];
         // someone who wants lunch leans toward whatever brings a table nearer
         if (hungry > 0 && e.kind !== 'eat' && timeOf(e, k) + a.walk + lunch[e.to] < lunch[g.node] + 90) u += hungry;
         // and someone who came to see the village on the mountain, toward whatever brings it nearer
@@ -2545,6 +2903,15 @@ export class People {
           r -= a.u;
           if (r < 0) break;
         }
+        // someone on foot with nothing left but what they have walked already has had their walk: home, or to the
+        // table first if they are about to be hungry (that comes before this, being worth more)
+        if (mode === FEET && !g.bike && pick.e.kind === 'run' && g.again >= WALKED_OUT && g.trod.has(stretchOf(pick.e))) {
+          g.goingHome = true;
+          this.choose(g);
+          return;
+        }
+        g.turnOn = pick.turn ? pick.e : null;
+        g.turnAt = pick.turn;
         if (shy && pick !== shy && !(pick.e.kind === 'lift' && pick.e.lift === shy.e.lift)) this.wishToday.shy(shy.e.lift!.id);
         if (pick.e.kind === 'lift') {
           g.planWait = this.lifts.get(pick.e.lift!.id)?.waitFor(pick.e.s0, pick.e.s1 < pick.e.s0) ?? 0;
@@ -2555,6 +2922,11 @@ export class People {
           else this.heading(g, Motive.Ski);
         }
         if (fullSeen && pick.e.kind !== 'eat') this.foundFull(g, fullSeen, lunch[g.node]);
+        if (pick === duskAt) {
+          // (they mean to sit until the sun is down: the way home can wait)
+          g.forSunset = true;
+          g.leaveAt = Math.max(g.leaveAt, now + 5 * SECONDS_PER_HOUR);
+        }
         // a table chosen from a distance is spoken for from now
         if (pick.e.kind === 'eat' && pick.walk > 20) this.bound.set(pick.e.hut!.id, (this.bound.get(pick.e.hut!.id) ?? 0) + 1);
         g.stuck = 0;
@@ -2570,7 +2942,8 @@ export class People {
       }
       if (fullSeen) g.turnedAway = true;
       if (halted && g.stuck < 200 && !closing) {
-        // the lift they want is standing still: hang about for a while in case it starts
+        // the lift they want is standing still: hang about by it for a while in case it starts
+        if (this.toStandingLift(g, home, k, halted)) return;
         g.state = GuestState.Wait;
         g.timer = 25;
         g.pose = POSE.stand;
@@ -2583,6 +2956,17 @@ export class People {
       g.goingHome = true;
       if (g.node === mine) {
         this.leave(g);
+        return;
+      }
+    }
+    // on the way home, past the baths or the rink: what people who came to ski keep for when the skiing is over
+    if (g.mood > 30 && !g.evening && g.node !== mine) {
+      for (const a of acts) {
+        const b = a.e.kind === 'see' ? a.e.hut : null;
+        if (!b || a.walk > 220 || !SIGHTS[b.kind]?.after || !this.goesIn(g, b, a.walk, a.e.time)) continue;
+        g.stuck = 0;
+        this.route(g, a.node, a.e);
+        this.take(g, g.path.pop()!);
         return;
       }
     }
@@ -2601,18 +2985,34 @@ export class People {
         return;
       }
     }
-    // the quickest way back to the village: on foot if it is within a walk, else by run or lift
+    // the quickest way back to the village: on foot if it is within a walk, else by run or lift.
+    // With a lift standing it is looked for twice: first by the ways that are there this minute
+    // (whoever can walk or ski down without that lift does), and only then by the lift that stands,
+    // toward it and no further, to be there when it starts.
+    // (A run the owner has shut is taken only when there is no other way: the later looks.)
     let bestT = this.stamp[mine] === this.gen ? this.wtime[mine] : Infinity;
     let pick: (typeof acts)[number] | null = null;
-    // (a run the owner has shut is taken only when there is no other way: the second look)
-    for (let pass = 0; pass < 2 && !pick && !isFinite(bestT); pass++) {
+    const looks = homeNow === home ? 2 : 4;
+    // (on foot the queue for the ride down is part of every way that leads to it. Reckoned only for whoever stands
+    // before the lift, it made each path away from there look quicker, and from its end the way back: round and round)
+    const queued = g.kind === FEET || g.kind === BIKE ? this.homeQueued(g.kind, g.gate, k) : null;
+    for (let pass = 0; pass < looks && !pick && !isFinite(bestT); pass++) {
+      const roped = pass < looks / 2;
+      /** this look counts on a lift that is not carrying */
+      const hoping = looks === 4 && pass % 2 === 1;
+      const way = hoping ? home : queued ?? homeNow;
       for (const a of acts) {
         const e = a.e;
-        if ((e.who && !(e.who & mode)) || !isFinite(home[e.to])) continue;
-        let t = a.walk + timeOf(e, k) + home[e.to];
+        if ((e.who && !(e.who & mode)) || !isFinite(way[e.to])) continue;
+        let t = a.walk + timeOf(e, k) + way[e.to];
         if (e.kind === 'eat' || e.kind === 'see') continue;
         if (e.kind === 'run') {
-          if (e.cls > k + 1 || (e.soft && pass === 0)) continue;
+          if (e.cls > k + 1 || (e.soft && roped)) continue;
+          // nobody walks over to a stretch that only leads back to where they stand
+          if (a.walk > 0 && this.stamp[e.to] === this.gen && this.wtime[e.to] < 60) continue;
+          // and counting on a lift that stands, a stretch is taken only if it brings them nearer to it:
+          // not out along a path and back again, round and round, until it turns
+          if (hoping && !(home[e.to] < home[g.node] - 1)) continue;
           if (e.cls > k) t += timeOf(e, k);
         } else if (e.kind === 'bus') {
           // (its time already holds the wait at the stop)
@@ -2636,6 +3036,8 @@ export class People {
         this.rescue(g, this.placeName(g));
         return;
       }
+      // nothing to be done but wait: by the lift that would take them home, if one stands within a walk
+      if (homeNow !== home && this.toStandingLift(g, home, k, null)) return;
       g.state = GuestState.Wait;
       g.timer = 20;
       g.pose = POSE.stand;
@@ -2643,6 +3045,61 @@ export class People {
     }
     g.stuck = 0;
     this.take(g, g.path.pop()!);
+  }
+
+  /**
+   * Nothing to be done but wait for a lift that stands (`only`, or else whichever would take them
+   * home soonest): they go and stand by it, each on a spot of their own beside the station, where
+   * the owner sees a crowd and what it is waiting for. (Left where they were, a hundred people stood
+   * on the one point by a hut's door and looked like one.) Called after the choices have been
+   * gathered. Returns whether they have set off for their spot: false if they stand on it, or if no
+   * such lift is within a walk.
+   */
+  private toStandingLift(g: Guest, home: Float32Array, k: number, only: Lift | null): boolean {
+    let best: (typeof this.acts)[number] | null = null;
+    let bestT = Infinity;
+    for (const a of this.acts) {
+      const e = a.e;
+      if (e.kind !== 'lift' || (only && e.lift !== only) || (e.who && !(e.who & g.kind)) || !isFinite(home[e.to])) continue;
+      const lr = this.lifts.get(e.lift!.id);
+      if (!lr || lr.runs(e.s0, e.s1)) continue;
+      const t = a.walk + timeOf(e, k) + home[e.to];
+      if (t < bestT) {
+        bestT = t;
+        best = a;
+      }
+    }
+    if (!best) return false;
+    const e = best.e;
+    const L = e.lift!;
+    const lr = this.lifts.get(L.id)!;
+    const st = L.stations[e.s0];
+    const { ux, uz } = lr.axis(e.s0);
+    const down = e.s1 < e.s0;
+    // beside the station, on the side its queue forms: a loose round of people, not lanes
+    const side = lr.qSide[e.s0] * (down && e.s0 !== L.stations.length - 1 ? -1 : 1);
+    // (each on a spot of their own, the same every time they look up: two numbers that share no rhythm, so the round fills evenly)
+    const r = WAIT_ROUND * Math.sqrt((g.id * 0.7548776662) % 1);
+    const turn = ((g.id * 0.569840291) % 1) * Math.PI * 2;
+    const lat = side * (lr.clear + WAIT_ROUND + 1.5) + Math.cos(turn) * r;
+    const along = (down ? 1 : -1) * 7 + Math.sin(turn) * r;
+    const x = st.x + ux * along - uz * lat;
+    const z = st.z + uz * along + ux * lat;
+    // (they are at that station now, as the network has it)
+    g.node = best.node;
+    g.path.length = 0;
+    if (Math.hypot(x - g.x, z - g.z) < 1) return false;
+    g.edge = null;
+    g.toBus = false;
+    g.wx0 = g.x;
+    g.wz0 = g.z;
+    g.wx1 = x;
+    g.wz1 = z;
+    g.wlen = Math.max(0.5, Math.hypot(x - g.x, z - g.z));
+    g.s = 0;
+    g.onFoot = g.kind !== SKI;
+    g.state = GuestState.Walk;
+    return true;
   }
 
   /**
@@ -2696,12 +3153,185 @@ export class People {
     this.eating.set(b.id, Math.max(0, (this.eating.get(b.id) ?? 1) - 1));
     const seats = this.seats.get(b.id);
     if (seats && seats[g.slot] === g) seats[g.slot] = null;
+    if (g.staying) {
+      g.staying = false;
+      this.sitting.set(b.id, Math.max(0, (this.sitting.get(b.id) ?? 1) - 1));
+    }
     g.hut = null;
+  }
+
+  /**
+   * Would this guest, standing `walk` seconds from its door, go in at a thing to see or do? Once a
+   * day at each; when it is its time of year, there is room, and the visit would be over before
+   * dark; and then by who they are and what the sky is like. Each has a mind of their own about
+   * each place, the same all day.
+   */
+  private goesIn(g: Guest, b: Building, walk: number, stay: number): boolean {
+    const st = SIGHTS[b.kind];
+    if (!st || g.bike || g.kind === XC || !b.open || g.been?.has(b.id) || !this.inSeason(b)) return false;
+    if (st.after && g.kind === SKI && !g.goingHome) return false;
+    if (this.clock.hour + (walk + stay) / SECONDS_PER_HOUR > 18.4) return false;
+    if ((this.visiting.get(b.id) ?? 0) >= st.room || (this.visitedToday.get(b.id) ?? 0) >= BUILDING_TYPES[b.kind].places) return false;
+    const v = Math.sin(g.id * 12.9898 + b.id * 78.233) * 43758.5453;
+    // (someone who came up to look is keener than someone passing)
+    return v - Math.floor(v) < sightFancy(this.resort, b, { foot: g.kind !== SKI, lodger: g.came === 'bed', skill: g.skill }, this.conditions) * (g.gazer ? 1.5 : 1);
+  }
+
+  /** In at a thing to see or do: counted at its till, and from now on they are there, on the map. */
+  private goIn(g: Guest, e: NetEdge): void {
+    const b = e.hut!;
+    const st = SIGHTS[b.kind];
+    const n = this.visiting.get(b.id) ?? 0;
+    (g.been ??= new Set()).add(b.id);
+    if (!st || !b.open || !this.inSeason(b) || n >= st.room) {
+      // shut, or full, by the time they got to its door: on they go
+      g.node = e.from;
+      g.state = GuestState.Decide;
+      return;
+    }
+    this.visiting.set(b.id, n + 1);
+    this.visitedToday.set(b.id, (this.visitedToday.get(b.id) ?? 0) + 1);
+    this.reached(g, { key: `see:${b.id}`, kind: 'fun', name: b.name, x: b.x, z: b.z });
+    g.at = b;
+    g.hut = null;
+    g.edge = null;
+    g.state = GuestState.Eat;
+    g.timer = e.time * (0.75 + this.rnd() * 0.5);
+    g.speed = 0;
+    g.lean = 0;
+    g.lastRun = -1;
+    let spots = this.spots.get(b.id);
+    if (!spots) this.spots.set(b.id, (spots = []));
+    let slot = spots.indexOf(null);
+    if (slot < 0) slot = spots.length;
+    spots[slot] = g;
+    g.slot = slot;
+    this.placeAt(g, b);
+    g.ry = NaN;
+    if (this.onVisit) this.onVisit(g, b);
+    g.sights++;
+  }
+
+  /** Where someone at a thing to see is just now: about the place, where they can be seen; or in the house, or on the ride, which is drawn with them on it. */
+  private placeAt(g: Guest, b: Building): void {
+    if (SIGHTS[b.kind]?.where !== 'about') {
+      g.x = b.x;
+      g.z = b.z;
+      g.deck = NaN;
+      g.pose = POSE.inside;
+      return;
+    }
+    const p = People.SPOT;
+    sightSpot(this.resort, b, g.slot, this.clock.time, p);
+    g.x = p.x;
+    g.z = p.z;
+    g.deck = p.y;
+    g.hx = p.hx;
+    g.hz = p.hz;
+    g.pose = POSE[p.pose];
+  }
+
+  /** The visit is over (`done`), or was cut short: out by the door again. */
+  private comeOut(g: Guest, done = true): void {
+    const b = g.at;
+    if (!b) return;
+    this.visiting.set(b.id, Math.max(0, (this.visiting.get(b.id) ?? 1) - 1));
+    const spots = this.spots.get(b.id);
+    if (spots && spots[g.slot] === g) spots[g.slot] = null;
+    g.at = null;
+    g.deck = NaN;
+    g.ry = NaN;
+    g.state = GuestState.Decide;
+    g.pose = POSE.stand;
+    const t = BUILDING_TYPES[b.kind];
+    g.x = b.x + Math.sin(b.rot) * (t.radius + 3);
+    g.z = b.z + Math.cos(b.rot) * (t.radius + 3);
+    if (!done) return;
+    // what it did for their day
+    const c = this.conditions;
+    if (b.kind === 'view') {
+      const seen = viewBonus(b.view) * (0.3 + 0.7 * c.sunny) * (1 - c.murk);
+      g.mood = Math.min(100, g.mood + 1.5 + 5 * seen);
+      if (this.rnd() < 0.2 + 0.5 * seen) this.think(g, 'view', b.name);
+      return;
+    }
+    if (b.kind === 'spa') g.cold = 0;
+    g.mood = Math.min(100, g.mood + (b.kind === 'chapel' ? 2.5 : b.kind === 'spa' ? 7 : 4.5) - (b.price === 2 ? 1.5 : 0) + (b.price === 0 ? 0.5 : 0));
+    if (b.price === 2 && this.rnd() < 0.25) this.think(g, 'pricey', b.name);
+    else if (this.rnd() < 0.35) this.think(g, b.kind === 'kinder' ? 'kids' : 'fun', b.name);
+  }
+
+  /** A table where the sunset is watched: the resort's own, looking west over something worth seeing, by a lift that carries people down after dark. */
+  private sunsetTable(b: Building): boolean {
+    if (b.owner || BUILDING_TYPES[b.kind].drink || b.sunset < SUNSET_OPEN || b.view < 0.3) return false;
+    const L = this.resort.lifts.find((l) => l.id === b.liftId);
+    return !!L && !onSnow(L.type);
+  }
+  /** How likely a clear evening is to keep someone at such a table: 0 when the sky is not clear, the hour is wrong or the terrace is full of others doing the same. */
+  private sunsetPull(g: Guest, b: Building, early: number): number {
+    if (g.evening || g.staying || !this.sunsetTable(b)) return 0;
+    const down = sunsetHour(this.clock.green);
+    const hour = this.clock.hour;
+    // (within an hour and a half of the sun going down; from three o'clock where it sets late)
+    if (hour < Math.min(down - 1.5, 15.1) - early || hour > down) return 0;
+    const clear = Math.max(0, (this.conditions.clear - 0.45) / 0.55);
+    if (clear <= 0 || (this.sitting.get(b.id) ?? 0) >= seatsOf(b) * 0.7) return 0;
+    return clear * b.sunset * (0.5 + 0.5 * viewBonus(b.view)) * [1.15, 1, 0.8][b.price];
+  }
+  /** Would someone passing stop at this table to see the sun go down? Each has a mind of their own about it, the same all evening. */
+  private stopsForSunset(g: Guest, b: Building): boolean {
+    if (g.forSunset || this.clock.hour > sunsetHour(this.clock.green) - 0.15) return false;
+    const pull = this.sunsetPull(g, b, 0.1);
+    if (pull <= 0) return false;
+    const v = Math.sin(g.id * 7.7711 + b.id * 31.37) * 43758.5453;
+    return v - Math.floor(v) < ((g.kind === SKI ? 0.25 : 0.4) + (g.came === 'bed' ? 0.3 : 0)) * pull;
+  }
+  /** Does someone getting up from this table sit on for the sunset instead? Whoever came for that does; of the last sitting of a clear day, some. */
+  private staysOn(g: Guest, b: Building): boolean {
+    const pull = this.sunsetPull(g, b, 0);
+    if (pull <= 0) return false;
+    if (g.forSunset) return true;
+    return this.rnd() < ((g.kind === SKI ? 0.3 : 0.5) + (g.came === 'bed' ? 0.3 : 0)) * pull;
+  }
+
+  /** The sun is down: supper is paid, and it is time to ride down. */
+  private supperOver(g: Guest): void {
+    const b = g.hut;
+    g.state = GuestState.Decide;
+    g.pose = POSE.stand;
+    g.goingHome = true;
+    if (!b) {
+      g.staying = false;
+      return;
+    }
+    const fine = this.sunsetSky >= 0.45;
+    if (this.onSupper) this.onSupper(g, b, fine);
+    if (fine) {
+      g.mood = Math.min(100, g.mood + 7);
+      this.think(g, 'sunset', b.name);
+    }
+    this.leaveTable(g);
+    const t = BUILDING_TYPES[b.kind];
+    g.x = b.x + Math.sin(b.rot) * (t.radius + 3);
+    g.z = b.z + Math.cos(b.rot) * (t.radius + 3);
   }
 
   /** Lunch is over. */
   private fed(g: Guest): void {
     const b = g.hut;
+    if (b && !g.staying && this.staysOn(g, b)) {
+      // lunch is paid, and they sit on where they are: supper comes when the sun is down
+      g.budget -= this.onMeal ? this.onMeal(g, b) : this.mealPrice(b);
+      g.hunger = 0;
+      g.turnedAway = false;
+      g.hungrySaid = false;
+      g.cold = 0;
+      g.staying = true;
+      g.sights++;
+      g.timer = 0;
+      this.sitting.set(b.id, (this.sitting.get(b.id) ?? 0) + 1);
+      return;
+    }
     g.state = GuestState.Decide;
     g.pose = POSE.stand;
     if (!b) return;
@@ -2734,6 +3364,7 @@ export class People {
     if (b.price === 2 && this.rnd() < 0.4) this.think(g, 'pricey', b.name);
     else if (b.view >= VIEW_FINE && this.rnd() < 0.5 * seen) this.think(g, 'view', b.name);
     else if (this.rnd() < 0.3) this.think(g, 'meal', b.name);
+    if (lookout(b)) g.sights++;
     // a good lunch stretches the afternoon a little
     g.leaveAt += 0.25 * SECONDS_PER_HOUR;
   }
@@ -2751,6 +3382,13 @@ export class People {
     // a piste with the valley at one's feet is liked for it, on a day it can be seen
     v *= 1 + 0.22 * (run.scenery - 0.35) * (1 - 0.8 * this.conditions.murk);
     if (run.powder > 3) v *= k >= 2 ? 1 + Math.min(0.9, run.powder / 22) : run.powder > 10 ? 0.6 : 1.1;
+    if (g.board) {
+      // a board floats where skis sink, wants room for its turns, and is thrown about by bumps; a park is half of why they came
+      if (run.powder > 3 && k >= 1) v *= 1 + Math.min(0.3, run.powder / 40);
+      v *= 0.82 + 0.18 * run.surface;
+      v *= 1 + Math.max(-0.1, Math.min(0.15, (run.width - 30) / 120));
+      if (run.feature === 'park') v *= k >= 1 ? 1.45 : 1.1;
+    }
     return v * (1 - 0.35 * run.slush) * (1 - 0.5 * e.thin) * (1 - 0.25 * this.conditions.murk);
   }
 
@@ -2766,6 +3404,13 @@ export class People {
     // (a run that is roped off, by the snow or by the owner, is no reason to ride up)
     for (const e of this.runsAbove(g.skill, node)) if (!e.shut && !e.soft) best = Math.min(best, this.wear(g, e.run!));
     return best > 1 ? 0.5 : best;
+  }
+
+  /** On a board: what the pushing costs on the run of theirs that has least of it, of those that start at a place (0 none .. 1.2). */
+  private flatAbove(k: number, node: number): number {
+    let best = Infinity;
+    for (const e of this.runsAbove(k, node)) if (!e.shut && !e.soft) best = Math.min(best, Math.min(1.2, e.flat / BOARD_FLAT_M));
+    return isFinite(best) ? best : 0;
   }
 
   /** per level of skier, per place: the runs of their kind that start there or within a short walk of there */
@@ -2905,6 +3550,8 @@ export class People {
       const lat = Math.max(-room, Math.min(room, (g.x - run.line[i * 3]) * -tz + (g.z - run.line[i * 3 + 2]) * tx));
       g.lane = lat / room;
       if (fresh) g.phase = 0;
+      // (measured at the first step on it, see `ski`)
+      g.over = -1;
       // winter: by a hut's door, and where the run meets another, some pull up at the side: to wait for
       // the others, to look at the map, to decide. The keener the skier, the less often
       g.pause = false;
@@ -2989,6 +3636,8 @@ export class People {
         g.z = b.z - fz * t.radius * 0.4;
         g.pose = POSE.inside;
       }
+    } else if (e.kind === 'see' && e.hut) {
+      this.goIn(g, e);
     } else if (e.kind === 'see') {
       // about the square in front of the church, looking round
       const nd = this.net.nodes[e.from];
@@ -3010,10 +3659,14 @@ export class People {
       this.reached(g, { key: 'village', kind: 'village', name: 'the village on the mountain', x: nd.x, z: nd.z });
       g.mood = Math.min(100, g.mood + 5 + this.conditions.sunny * 2);
       this.sawToday++;
+      g.sights++;
+      if (g.kind !== SKI) this.sawOnFoot++;
       if (this.rnd() < 0.4) this.think(g, 'village', '');
     } else if (e.kind === 'lift') {
       const lr = this.lifts.get(e.lift!.id)!;
       const down = e.s1 < e.s0;
+      // (where nothing is walked, someone on foot who rides down has seen what there was to see)
+      if (down && g.kind === FEET && this.net.strollOnly) g.goingHome = true;
       const q = (down ? lr.qDown : lr.qUp)[e.s0];
       g.lift = lr;
       g.station = e.s0;
@@ -3102,11 +3755,31 @@ export class People {
     g.speed = v;
     g.s += v * h;
     const f = Math.min(1, g.s / g.wlen);
-    g.x = g.wx0 + dx * f;
-    g.z = g.wz0 + dz * f;
-    g.hx = dx / g.wlen;
-    g.hz = dz / g.wlen;
+    // Across open ground people keep a little apart, each to a side of their own, and come together
+    // where the way ends: a loose stream, not everyone treading the one line between two points.
+    const ux = dx / g.wlen;
+    const uz = dz / g.wlen;
+    const side = (((g.id * 0.6180339887) % 1) * 2 - 1) * (g.onFoot ? Math.min(WALK_APART, g.wlen * 0.05) : Math.min(WALK_APART * 1.8, g.wlen * 0.08));
+    let bow = Math.sin(Math.PI * f) * side;
+    let turn = ((Math.PI * side) / g.wlen) * Math.cos(Math.PI * f);
     g.lean = 0;
+    if (!g.onFoot && g.wlen > 30) {
+      // downhill on skis nobody runs dead straight: easy turns, the wider the more it falls, none at either end
+      const w = this.resort.world;
+      const falls = (w.heightAt(g.wx0, g.wz0) - w.heightAt(g.wx1, g.wz1)) / g.wlen;
+      const swing = Math.min(1, Math.max(0, falls - 0.02) / 0.08) * (1.1 + ((g.id * 0.5698402910) % 1));
+      const k = 6.283 / (24 + 14 * ((g.id * 0.7548776662) % 1));
+      const at = g.s * k + g.id;
+      const ease = Math.sin(Math.PI * f);
+      bow += swing * ease * Math.sin(at);
+      turn += swing * (ease * k * Math.cos(at) + (Math.PI / g.wlen) * Math.cos(Math.PI * f) * Math.sin(at));
+      g.lean = -Math.cos(at) * 0.1 * swing * ease;
+    }
+    g.x = g.wx0 + dx * f - uz * bow;
+    g.z = g.wz0 + dz * f + ux * bow;
+    const hl = Math.hypot(1, turn);
+    g.hx = (ux - uz * turn) / hl;
+    g.hz = (uz + ux * turn) / hl;
     if (f >= 1) {
       g.state = GuestState.Decide;
       g.speed = 0;
@@ -3287,11 +3960,19 @@ export class People {
     const run = e.run!;
     const back = e.back;
     const riding = g.bike && e.who === 2;
+    /** on cross-country skis, in the tracks */
+    const striding = g.kind === XC && e.who === XC;
     const i0 = Math.max(0, Math.min(run.count - 2, Math.floor(g.s / RUN_STEP)));
     // how the path falls the way they are going
     const along = back ? -run.along[i0] : run.along[i0];
     let v: number;
-    if (riding) {
+    if (striding) {
+      // a steady stride: quicker where the track falls, slow up a rise
+      const target = trackSpeed(along, g.skill) * (1 - 0.15 * this.conditions.rain);
+      g.speed = target > g.speed ? Math.min(target, g.speed + 0.8 * h) : Math.max(target, g.speed - 1.6 * h);
+      v = g.speed;
+      g.pose = POSE.stride;
+    } else if (riding) {
       // a bike gathers speed down a pitch and loses it into a rise
       const target = bikeSpeed(along, g.skill, e.cls) * (1 - 0.25 * this.conditions.rain);
       g.speed = target > g.speed ? Math.min(target, g.speed + 2.4 * h) : Math.max(target, g.speed - 4 * h);
@@ -3308,14 +3989,32 @@ export class People {
       g.pose = POSE.walk;
     }
     g.s += (back ? -v : v) * h;
+    if (g.turnOn === e && Math.abs(g.s - e.i0 * RUN_STEP) >= g.turnAt) {
+      // as far as they meant to go today: round, and back the way they came
+      g.turnOn = null;
+      const home = backAlong(this.net, e);
+      if (home) {
+        g.edge = home;
+        g.node = home.to;
+        g.lastNode = home.from;
+        return;
+      }
+    }
     const i = Math.max(0, Math.min(run.count - 2, Math.floor(g.s / RUN_STEP)));
-    const room = Math.min(4, Math.max(0.6, run.width / 2 - 2.5));
+    const meadow = !run.trail && !riding && !striding;
+    const room = Math.min(meadow ? MEADOW_APART : 4, Math.max(0.6, run.width / 2 - 2.5));
+    // (down a meadow each takes a line of their own, wherever they came onto it)
+    if (meadow) {
+      const go = (((g.id * 0.6180339887) % 1) * 2 - 1) - g.lane;
+      g.lane += Math.sign(go) * Math.min(Math.abs(go), (h * v * 0.3) / room);
+    }
     const lane = Math.max(-1, Math.min(1, g.lane));
     // on foot: each keeps a line of their own, and on a narrow path those coming the other way pass on the other side;
     // on a bike: one line down the trail, swinging through its turns
     // (the line worn into the ground is the one they ride: down a piste it swings from side to side, on a path shared with walkers it is narrow)
     const worn = !riding ? 0 : !run.trail ? bikeLineOffset(g.s, run.width) : run.summerUse === 'both' ? sharedLineOffset(g.s) : 0;
-    const lat = riding ? worn + lane * 0.4 : lane * room + Math.sin(g.s / 23 + g.id) * (run.trail ? 0.35 : 0.8) + (run.trail ? (back ? -0.7 : 0.7) : 0);
+    // (on a cross-country track: in the pair of tracks on their own side)
+    const lat = striding ? (back ? -1.15 : 1.15) : riding ? worn + lane * 0.4 : lane * room + Math.sin(g.s / 23 + g.id) * (run.trail ? 0.35 : 1.4) + (run.trail ? (back ? -0.7 : 0.7) : 0);
     g.lean = !riding ? 0 : (!run.trail ? -Math.cos(g.s / 21) * 0.3 : Math.sin(g.s / 9 + g.id) * 0.1) * Math.min(1, v / 6);
     const f = g.s / RUN_STEP - i;
     const a = i * 3;
@@ -3339,7 +4038,16 @@ export class People {
     if (back ? g.s <= e.i1 * RUN_STEP : g.s >= e.i1 * RUN_STEP) {
       const k = g.skill;
       const c = this.conditions;
-      if (riding) {
+      if (striding) {
+        if (e.cls > k) {
+          g.mood -= 2 + 2 * Math.min(2, e.length / 800);
+          if (this.rnd() < 0.4) this.think(g, 'climb', run.name);
+        } else {
+          // a track of their own, in the sun
+          g.mood += (e.length / 100) * 0.2 * (g.seen.has(run.id) ? 0.6 : 1) * (0.6 + 0.6 * c.sunny) * (1 - 0.5 * c.rain);
+          if (e.length > 400 && this.rnd() < 0.15) this.think(g, 'track', run.name);
+        }
+      } else if (riding) {
         if (e.cls > k) {
           g.mood -= 3 + 2 * Math.min(2, e.length / 500);
           if (this.rnd() < 0.5) this.think(g, 'hard', run.name);
@@ -3363,7 +4071,12 @@ export class People {
         if (e.length > 300 && this.rnd() < 0.2) this.think(g, c.sunny > 0.5 && this.rnd() < 0.5 ? 'view' : 'walk', run.name);
       }
       g.seen.add(run.id);
-      if (!riding && g.kind !== SKI && e.vista > 0 && !g.looked.has(e.to)) {
+      if (g.kind === FEET) {
+        const it = stretchOf(e);
+        if (g.trod.has(it)) g.again++;
+        else g.trod.add(it);
+      }
+      if (!riding && !striding && g.kind !== SKI && e.vista > 0 && !g.looked.has(e.to)) {
         // where the trail comes out at a view: the first time there, they stand a while and look
         g.looked.add(e.to);
         this.lookedToday++;
@@ -3393,8 +4106,10 @@ export class People {
     const i = Math.min(run.count - 2, Math.floor(g.s / RUN_STEP));
     const along = run.along[i];
     // bare ground that is not roped off (a short stretch, or a run the owner keeps open): skis off, and down it on foot until the snow begins again
-    const afoot = e.carry > 0 && run.bare?.[i] === 2;
-    let target = afoot ? hikeSpeed(along) * (0.9 + 0.07 * k) * 0.8 : skiSpeed(along, k, e.cls);
+    const afoot = (e.carry > 0 && run.bare?.[i] === 2) || run.bare?.[i] === 4;
+    // (a board stops gliding sooner than skis do, and there are no poles to push with)
+    const gliding = along >= (g.board ? BOARD_GLIDE : 0.035);
+    let target = afoot ? hikeSpeed(along) * (0.9 + 0.07 * k) * 0.8 : g.board && !gliding ? Math.min(skiSpeed(along, k, e.cls), 2.5) * 0.62 : skiSpeed(along, k, e.cls);
     if (afoot) {
       g.speed = Math.min(g.speed, target);
       g.mood -= h * CARRY_MOOD;
@@ -3409,21 +4124,24 @@ export class People {
     if (easing > 0) {
       target = Math.max(2.2, target * (1 - 0.75 * easing));
       g.lane = Math.max(-1, Math.min(1, g.lane + g.pauseSide * h * 0.3));
-    } else if (Math.abs(g.lane) > 0.72) {
-      // (and back toward the middle once they are off again)
-      g.lane -= Math.sign(g.lane) * h * 0.05;
+    } else {
+      // a run is skied over its whole width: everyone bears over to a part of it of their own, on each run
+      // another, and comes in again towards the end of it, where the lift or the next run is
+      const own = (((g.id * 0.6180339887 + run.id * 0.3779645) % 1) * 2 - 1) * 0.8 * Math.min(1, Math.max(0, (run.count - 1) * RUN_STEP - g.s) / 140);
+      const go = own - g.lane;
+      g.lane += Math.sign(go) * Math.min(Math.abs(go), h * (Math.abs(g.lane) > 0.72 ? 0.05 : 0.004 * g.speed));
     }
-    const gliding = along >= 0.035;
     // gravity brings the speed up; a skier checks it with turns; on the flat it bleeds away
     if (target > g.speed) g.speed = Math.min(target, g.speed + (gliding ? 1.1 + along * 8 : 0.9) * h);
     else g.speed = Math.max(target, g.speed - (gliding ? 3 : Math.max(0.12, 9.8 * (0.045 - along))) * h);
     const poling = !afoot && !gliding && g.speed < target + 0.4;
-    if (poling) g.poled += h;
+    if (poling) g.poled += g.board ? h * 1.5 : h;
     g.pose = afoot ? POSE.walk : poling ? POSE.pole : POSE.ski;
     g.s += g.speed * h;
     // turns: wide and round on a pitch, none when there is no speed to turn with
     const carve = Math.min(1, Math.max(0, (g.speed - 3) / 4)) * Math.min(1, Math.max(0, (along - 0.03) / 0.09));
-    const turn = 22 + k * 9 + g.speed * 1.6;
+    // (some like short turns and some long ones)
+    const turn = (22 + k * 9 + g.speed * 1.6) * (0.84 + 0.36 * ((g.id * 0.7548776662) % 1));
     g.phase += ((g.speed * h) / turn) * 6.283;
     const room = Math.max(1, run.width / 2 - 2.5);
     const swing = Math.min(room * 0.6, 3.2 + k * 1.3 + (e.cls > k ? 2 : 0)) * carve;
@@ -3433,18 +4151,45 @@ export class People {
     const a = i * 3;
     const px = run.line[a] + (run.line[a + 3] - run.line[a]) * f;
     const pz = run.line[a + 2] + (run.line[a + 5] - run.line[a + 2]) * f;
-    let tx = run.line[a + 3] - run.line[a];
-    let tz = run.line[a + 5] - run.line[a + 2];
+    // the way the run goes here, taken over some fifty metres: at a sharp bend whoever skis at the edge
+    // comes round in an arc, and is not swept across at the corner
+    const near = Math.max(0, i - 4) * 3;
+    const last = i + 4 > run.count - 2;
+    const far = Math.min(run.count - 2, i + 4) * 3;
+    let tx = run.line[far] + (run.line[far + 3] - run.line[far]) * (last ? 1 : f) - run.line[near] - (run.line[near + 3] - run.line[near]) * (i < 4 ? 0 : f);
+    let tz = run.line[far + 2] + (run.line[far + 5] - run.line[far + 2]) * (last ? 1 : f) - run.line[near + 2] - (run.line[near + 5] - run.line[near + 2]) * (i < 4 ? 0 : f);
     const tl = Math.hypot(tx, tz) || 1;
     tx /= tl;
     tz /= tl;
+    const wasX = g.x;
+    const wasZ = g.z;
     g.x = px - tz * lat;
     g.z = pz + tx * lat;
+    if (g.over < 0) {
+      // from where they come: one run does not lie on the line of the next, and nobody jumps across
+      g.offX = wasX - g.x;
+      g.offZ = wasZ - g.z;
+      g.over = Math.hypot(g.offX, g.offZ) < 0.3 + g.speed * h ? 1 : 0;
+    }
     // heading: along the run, swung by the turn
     const across = ((Math.cos(g.phase) * swing * 6.283) / turn) * 1;
     const hl = Math.hypot(1, across);
     g.hx = (tx - tz * across) / hl;
     g.hz = (tz + tx * across) / hl;
+    if (g.over < 1) {
+      const o = g.over;
+      const still = 1 - o * o * (3 - 2 * o);
+      g.x += g.offX * still;
+      g.z += g.offZ * still;
+      const reach = Math.max(24, Math.hypot(g.offX, g.offZ) * 3.5);
+      const turning = (6 * o * (1 - o)) / reach;
+      const vx = g.hx - g.offX * turning;
+      const vz = g.hz - g.offZ * turning;
+      const vl = Math.hypot(vx, vz) || 1;
+      g.hx = vx / vl;
+      g.hz = vz / vl;
+      g.over = Math.min(1, o + (g.speed * h) / reach);
+    }
     g.lean = -Math.cos(g.phase) * 0.4 * carve;
 
     // tracks in the snow
@@ -3506,7 +4251,7 @@ export class People {
       // what is laid out on it: a park to lap, a clock to race, arches and animals for the little ones
       const share = Math.min(1, e.length / Math.max(1, run.length));
       if (run.feature === 'park' && k >= 1) {
-        g.mood += 1.6 * share;
+        g.mood += (g.board ? 2.4 : 1.6) * share;
         if (this.rnd() < 0.12 * share) this.think(g, 'park', run.name);
       } else if (run.feature === 'kids' && k === 0) {
         g.mood += 2 * share;
@@ -3523,7 +4268,7 @@ export class People {
     g.worn.set(run.id, (g.worn.get(run.id) ?? 0) + e.length);
     if (g.poled > 45) {
       g.mood -= Math.min(8, (g.poled - 45) / 10);
-      if (this.rnd() < 0.5) this.think(g, 'flat', run.name);
+      if (this.rnd() < 0.5) this.think(g, g.board ? 'skate' : 'flat', run.name);
     }
     g.poled = 0;
     const dens = (this.runNow.get(run.id) ?? 0) / Math.max(1, run.length * run.width);

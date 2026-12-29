@@ -1,18 +1,18 @@
 import { realBySeed } from '../gen/real';
 import type { Character } from '../sim/trades';
-import { AUTUMN_FIRST, Clock, ClockSave, EVENING_CLOSE, EVENING_OPEN, EVENING_OVER, OPEN_HOUR, SECONDS_PER_HOUR, SUMMER_FIRST, YEAR_DAYS, carryDay, isWeekend } from '../sim/clock';
-import { Economy, EconomySave, GROOMER_AREA, sumOf } from '../sim/economy';
+import { AUTUMN_FIRST, Clock, ClockSave, EVENING_CLOSE, EVENING_OPEN, EVENING_OVER, OPEN_HOUR, SECONDS_PER_HOUR, SUMMER_FIRST, YEAR_DAYS, carryDay, isWeekend, sunsetHour } from '../sim/clock';
+import { Economy, EconomySave, GROOMER_AREA, TRACK_PASS, sumOf } from '../sim/economy';
 import { GoalDef, Goals, GoalsSave, SeasonReport } from '../sim/goals';
 import { Grooming } from '../sim/grooming';
 import { LIFT_TYPES, PACE_ORDER, liftCapacity, onSnow } from '../sim/liftTypes';
 import { DayStats, GuestState, People } from '../sim/people';
 import { AvPath, AvSave, BLAST_HOUR, BLAST_REACH, BLAST_SHOTS, BUILDING_REPAIR, CAUGHT_COST, CLEARED_HOUR, CLEAR_COST_PER_M, DANGER_WORDS, SHOT_COST, SIZE_WORDS, TOWER_REPAIR } from '../sim/avalanche';
-import { BUILDING_TYPES, BUS_MOST, CANNON_TARGET, FULL_CARS, HELICOPTER_AFTER, HELICOPTER_COST, LIGHT_POWER_PER_M, DORM_BEDS, PARKING_FEES, PER_CAR, PER_CAR_SHARED, RUN_STEP, Resort, SLED_COST, SNOW_COST, SNOW_MIN, TRANSPORT, runsInParts, sectionName , Run, RunUse } from '../sim/resort';
-import { SKI } from '../sim/network';
+import { BUILDING_TYPES, BUS_MOST, Building, CANNON_TARGET, FULL_CARS, HELICOPTER_AFTER, HELICOPTER_COST, LIGHT_POWER_PER_M, DORM_BEDS, PARKING_FEES, PER_CAR, PER_CAR_SHARED, RUN_STEP, Resort, SLED_COST, SNOW_COST, SNOW_MIN, TRANSPORT, runsInParts, sectionName , Run, RunUse } from '../sim/resort';
+import { SKI, XC } from '../sim/network';
 import { AHEAD_COME, AHEAD_SHARE, CLAIMS, COACH_COMES, Management, ManagementSave, POWER_SHARE, RAIL_COMES, skiersByDate, walkersByDate } from '../sim/management';
 import { Council, CouncilSave } from '../sim/council';
-import { DEPOT_REACH, DEPOT_SNOW, IGLOO_BUILDS, IGLOO_MELTS, IGLOO_REBUILD, LOCKER_FEE, LOCKER_SHARE, MEETING_LESSONS, RESERVOIR_COST, RESERVOIR_RATE, TIMED_RUN } from '../sim/extras';
-import { SPELL_WORDS, WINTER_WORDS, Weather, WeatherSave } from '../sim/weather';
+import { DEPOT_SNOW, IGLOO_BUILDS, IGLOO_MELTS, IGLOO_REBUILD, LOCKER_FEE, LOCKER_SHARE, MEETING_LESSONS, RESERVOIR_COST, RESERVOIR_RATE, TIMED_RUN } from '../sim/extras';
+import { SPELL_WORDS, WINTER_WORDS, Weather, WeatherSave, standFactor } from '../sim/weather';
 import { Village, VillageSave, hamletLink, villageLinks } from '../sim/village';
 
 /** A bike pass is this many walkers' tickets; and what a day's bike hire costs, EUR. */
@@ -115,6 +115,8 @@ export class Session {
   private weatherSlot = -1;
   private snowDay = 0;
   private snowHour = -1;
+  /** the day whose morning the snow depots have been looked at */
+  private depotDay = 0;
   private outlookDay = 0;
   /** where announcements go */
   news: (text: string, tone?: NewsTone) => void = () => {};
@@ -169,6 +171,11 @@ export class Session {
         if (!this.replaying) eco.earn('parking', tr.fullFree ? (fee * (1 - FULL_CARS)) / PER_CAR_SHARED : fee / PER_CAR);
         g.mood -= fee >= 12 ? 2.5 : fee >= 8 ? 1 : 0;
         if (fee >= 8 && Math.random() < (fee >= 12 ? 0.3 : 0.08)) p.think(g, 'parkfee', `€ ${fee}`);
+      }
+      if (g.kind === XC) {
+        // the cross-country track: its own pass, and nothing to do with the lifts
+        if (!this.replaying) eco.sell('track', 'track', TRACK_PASS * deal);
+        return;
       }
       if (g.kind !== SKI) {
         // someone on foot: a walker's ticket for the lifts, and no more
@@ -271,7 +278,19 @@ export class Session {
       const tk = this.manage.tickets;
       if (!this.replaying && tk.beginner > 0) eco.sell('upgrade', 'passes', eco.priceToday * (1 - tk.beginner));
     };
-    p.onMeal = (_g, b) => (this.replaying ? p.mealPrice(b) : eco.meal(b));
+    p.onMeal = (g, b) => {
+      if (this.replaying) return p.mealPrice(b);
+      const paid = eco.meal(b);
+      // (someone on foot who rode up for the view: counted at the table they chose)
+      if (g.gazer && !b.owner) eco.looked(b, paid);
+      return paid;
+    };
+    // the rink, the baths, a platform: paid at the till by whoever walks up, and by nobody else
+    p.inSeason = (b) => (b.kind === 'reservoir' ? !eco.frost && !eco.white(b) : eco.inSeason(b));
+    p.onVisit = (_g, b) => eco.visit(b, !this.replaying);
+    p.onSupper = (_g, b) => {
+      if (!this.replaying) eco.supper(b);
+    };
     // a timed run on a race course: paid at the start hut, and booked to the run
     p.onTimed = (_g, run) => {
       if (this.replaying) return;
@@ -401,7 +420,10 @@ export class Session {
     eco.frost = this.clock.winter;
     if (!eco.snowAt) eco.snowAt = (x, z) => this.resort.snow.depthAt(this.weather, x, z);
     if (!p.snowKnown) this.checkSnow(false);
-    // while the lifts run, a look every hour at what is roped off: snow that has come takes the ropes down
+    if (this.depotDay !== this.clock.day && this.clock.hour >= 7) {
+      this.depotDay = this.clock.day;
+      this.depotMorning();
+    }
     const hourNow = Math.floor(this.clock.hour);
     if (hourNow !== this.snowHour) {
       this.snowHour = hourNow;
@@ -412,7 +434,8 @@ export class Session {
           if (this.networkStale) this.redraw();
           if (!p.snowKnown) this.checkSnow(false);
         }
-        if (this.resort.runs.some((r) => r.use === 'ski' && r.shutLength > 0)) this.checkSnow(true, false);
+        // and at every open run: what has lost its snow is closed within the hour, what has it again reopens
+        if (this.resort.runs.some((r) => r.use === 'ski')) this.checkSnow(true, false, true);
       }
     }
     // what the money side tells the visitors, and the other way round
@@ -566,6 +589,8 @@ export class Session {
       this.council.endDay({ visitors: p.today.visitors, through: this.throughVillage(), turned: p.today.turned ?? 0, winter: this.wasWinter });
       // a skiing day or a walking day, for what the day cost and took: by who came (by the calendar when nobody did)
       const skiDay = p.today.visitors > 0 ? (p.today.skiers ?? 0) * 2 >= p.today.visitors : this.wasWinter;
+      // who rode up on foot to see the village on the mountain: counted on its square, and what their tickets brought
+      eco.pilgrims = { n: p.sawOnFoot, income: p.sawOnFoot * eco.summerToday };
       eco.endDay(p.today.visitors, skiDay, km, p.today.visitors * (1 / pull - 1), carried, p.today.skiers ?? 0);
       // the car parks were full: worth saying, with what would help
       const turned = Math.round(p.today.turned ?? 0);
@@ -675,17 +700,15 @@ export class Session {
             : 'May. No chairlift or gondola carries people without skis, so nobody will come to walk',
         skied.length || open.length ? 'good' : 'warn',
       );
-    } else {
-      // last winter's snow, kept under cover, is spread on the runs round each depot
-      const depots = this.resort.buildings.filter((b) => b.kind === 'depot' && b.open && !b.owner);
-      if (depots.length) {
-        const fed = this.resort.runs.filter((r) => r.count >= 2 && depots.some((b) => Resort.nearestOn(r, b.x, b.z).d <= DEPOT_REACH));
-        for (const r of fed) {
-          r.made = Math.max(r.made, DEPOT_SNOW);
-          this.resort.refreshRunSnow(r);
-        }
-        if (fed.length) this.news(`The snow depot${depots.length === 1 ? '' : 's'} gave ${fed.length === 1 ? fed[0].name : `${fed.length} runs`} a base of ${DEPOT_SNOW} cm before the first snowfall`, 'good');
+      // the last of the winter's snow is pushed together at each depot and covered
+      for (const b of this.resort.buildings) {
+        if (b.kind !== 'depot' || b.owner) continue;
+        b.heap = true;
+        delete b.frosts;
       }
+    } else {
+      // a heap that has waited for the winter (by the owner's rule, or for frosts that did not come) is spread now
+      if (this.resort.rules.depot >= 0) for (const b of this.heaps()) this.spreadHeap(b, 'winter');
       const q = this.weather.quality;
       const cm = Math.round(this.weather.depthAt(this.resort.world.village.y));
       this.news(
@@ -693,6 +716,66 @@ export class Session {
         q < 0.6 ? 'warn' : 'good',
       );
     }
+  }
+
+  /**
+   * The snow depots whose heap lies ready: the resort's own, open. (One that has just been built
+   * has its heap, unless it was built in winter: that one is filled when the winter ends.)
+   */
+  private heaps(): Building[] {
+    const out: Building[] = [];
+    for (const b of this.resort.buildings) {
+      if (b.kind !== 'depot' || b.owner || b.site) continue;
+      if (b.heap === undefined) b.heap = !this.clock.winter;
+      if (b.heap && b.open) out.push(b);
+    }
+    return out;
+  }
+
+  /**
+   * Seven in the morning: a freezing one is counted at each heap, from the end of summer on, and a
+   * heap that has seen as many as the owner's rule asks for is spread.
+   */
+  private depotMorning(): void {
+    if (this.replaying) return;
+    const part = this.clock.part;
+    if (part !== 'autumn' && part !== 'winter') return;
+    const need = this.resort.rules.depot;
+    for (const b of this.heaps()) {
+      if (this.weather.tempAt(b.y) < 0) b.frosts = (b.frosts ?? 0) + 1;
+      if (need > 0 && (b.frosts ?? 0) >= need) this.spreadHeap(b, 'frost');
+    }
+  }
+
+  /** How a depot's heap stands, in a few words: for its card. */
+  heapWords(b: Building): string {
+    if (b.kind !== 'depot') return '';
+    if (b.heap === undefined) b.heap = !this.clock.winter;
+    if (!b.heap) return 'spread: the next is built when the winter ends';
+    const need = this.resort.rules.depot;
+    const seen = b.frosts ?? 0;
+    if (need < 0) return 'under cover: waits for your word';
+    if (need === 0) return 'under cover: spread when winter begins';
+    const part = this.clock.part;
+    if (part !== 'autumn' && part !== 'winter') return `under cover: spread after ${need} freezing morning${need === 1 ? '' : 's'} in autumn`;
+    return `under cover: ${seen} of ${need} freezing morning${need === 1 ? '' : 's'} so far`;
+  }
+
+  /** Spread a depot's heap on the runs round it, and say so. `false` if it has none. */
+  spreadHeap(b: Building, why: 'frost' | 'winter' | 'hand'): boolean {
+    if (b.kind !== 'depot' || b.owner) return false;
+    if (b.heap === undefined) b.heap = !this.clock.winter;
+    if (!b.heap) return false;
+    const seen = b.frosts ?? 0;
+    const got = this.resort.spreadDepot(b, DEPOT_SNOW);
+    const lead = why === 'frost' ? `${seen === 1 ? 'A freezing morning' : `${seen} freezing mornings`} at ${b.name}: its heap is spread` : why === 'winter' ? `Winter begins: the heap at ${b.name} is spread` : `The heap at ${b.name} is spread`;
+    const where = got.map((c) => (c.whole ? `all of ${c.run.name}` : `${Math.round((c.to - c.from) / 10) * 10} m of ${c.run.name}`));
+    const thaw = this.weather.tempAt(b.y) > 3 ? '. It is warm for it: the snow will not lie long' : '';
+    this.news(got.length ? `${lead}, ${DEPOT_SNOW} cm on ${list(where)}${thaw}` : `${lead}, and lost: no run within its reach takes it (a run kept as a path is left alone)`, got.length ? 'good' : 'warn');
+    this.networkStale = true;
+    // (what the snow decides is looked at again at once: a run it has covered is skied from this hour, not the next)
+    this.snowHour = -1;
+    return true;
   }
 
   /** How the weather and the season scale arrivals; 1 until the weather says otherwise. */
@@ -717,6 +800,7 @@ export class Session {
     c.rain = c.rainTo > 0 ? w.precip : 0;
     c.cold = Math.max(0, Math.min(1, (-w.tempAt(mid) - 4) / 14));
     c.sunny = (1 - w.cloud) * daylight * (1 - w.fog * 0.5);
+    c.clear = w.precip > 0.02 ? 0 : (1 - w.cloud) * (1 - w.fog * 0.6);
     c.murk = Math.max(w.snowfall(mid) > 0 ? Math.min(1, w.precip * 1.1) : 0, w.cloud > 0.96 ? 0.25 : 0, w.fog * 0.5);
     // how fast people chill on each lift: the air up there, the wind on the line, and what shelters them
     for (const lr of p.lifts.values()) {
@@ -732,8 +816,11 @@ export class Session {
       this.sunSum += c.sunny;
       this.sunN++;
     }
-    const down = 16.5 + 3 * this.clock.green;
-    if (hours > 0 && hour >= down - 0.3 && hour < down + 0.3) this.sunsetSky = w.precip > 0.02 ? 0 : (1 - w.cloud) * (1 - w.fog * 0.6);
+    const down = sunsetHour(this.clock.green);
+    if (hours > 0 && hour >= down - 0.3 && hour < down + 0.3) {
+      this.sunsetSky = c.clear;
+      p.sunsetSky = c.clear;
+    }
     const night = hour >= 19 || hour < 7;
     for (const r of this.resort.runs) {
       const top = r.line[1];
@@ -746,6 +833,12 @@ export class Session {
       // cannons stand, and it is the foot of that stretch that is warmest.
       const warm = r.cannons ? w.tempAt(this.resort.gunLow(r)) : w.tempAt(low);
       if (r.made > 0 && warm > 0) r.made = Math.max(0, r.made - warm * 0.05 * hours - (c.rain > 0 ? w.precip * 0.4 * hours : 0));
+      // snow from a depot: packed as hard, and gone as slowly; it is the foot of its stretch that is warmest
+      if (r.kept > 0) {
+        const foot = w.tempAt(r.line[Math.min(r.count - 1, Math.round(r.keptTo / RUN_STEP)) * 3 + 1]);
+        // (a day of autumn or spring stands for two weeks: that much more of it goes in a mild one, so that a heap spread before the frost is soon gone)
+        if (foot > 0) r.kept = Math.max(0, r.kept - (foot * 0.05 * hours + (c.rain > 0 ? w.precip * 0.4 * hours : 0)) * standFactor(this.clock.day));
+      }
       // (the cannons start with the cold of late October, on runs that are not kept as paths)
       // (and, where the owner has set a depth, only until that much lies where they stand)
       const enough = this.resort.rules.gunsTo > 0 && r.cannons && this.resort.gunDepth(r, (x, z) => this.resort.snow.depthAt(w, x, z)) >= this.resort.rules.gunsTo;
@@ -788,7 +881,7 @@ export class Session {
     let top = this.resort.world.village.y;
     for (const l of this.resort.lifts) top = Math.max(top, l.top.y);
     for (const r of this.resort.runs) {
-      if (r.made > 0.5) return true;
+      if (r.made > 0.5 || r.kept > 0.5) return true;
       top = Math.max(top, r.line[1]);
     }
     return this.weather.depthAt(top) >= 1;
@@ -813,13 +906,14 @@ export class Session {
   private snowMade = 0;
 
   /**
-   * Rope off stretches of run without snow, and say so. Only the morning's look (`morning`) puts
-   * ropes up; at any other hour they can only come down, so nobody is caught above one.
+   * Rope off stretches of run without snow, and say so: at the morning's look (`morning`), and at
+   * every full hour while the lifts run (`hourly`), when whoever is above with no other way still
+   * comes down. At any other time ropes can only come down.
    */
-  private checkSnow(tell: boolean, morning = tell): void {
+  private checkSnow(tell: boolean, morning = tell, hourly = false): void {
     const w = this.weather;
     const field = this.resort.snow;
-    const change = this.people.applySnow((x, z) => field.depthAt(w, x, z), false, morning);
+    const change = this.people.applySnow((x, z) => field.depthAt(w, x, z), false, morning, hourly);
     // skiing stops when the snow has gone from every way down: nobody would come to ski
     const was = this.skiingStopped;
     this.skiingStopped = this.resort.runs.some((r) => r.use === 'ski' && r.shutLength > 0) && this.people.skiOffer <= 0;
@@ -835,7 +929,8 @@ export class Session {
       return;
     }
     if (this.skiingStopped) return;
-    if (change.shut.length) this.news(`Not enough snow: ${list(change.shut)} ${change.shut.length === 1 ? 'is' : 'are'} shut${w.snowLine > 0 && w.snowLine < 9000 ? ` below about ${Math.round(w.snowLine / 50) * 50} m` : ''}`, 'bad');
+    if (change.shut.length && hourly) this.news(`The snow has gone from part of ${list(change.shut)}: closed there from now. Whoever is still above comes down; nobody new is sent.`, 'bad');
+    else if (change.shut.length) this.news(`Not enough snow: ${list(change.shut)} ${change.shut.length === 1 ? 'is' : 'are'} shut${w.snowLine > 0 && w.snowLine < 9000 ? ` below about ${Math.round(w.snowLine / 50) * 50} m` : ''}`, 'bad');
     if (change.opened.length) this.news(`${list(change.opened)} ${change.opened.length === 1 ? 'has' : 'have'} snow again and reopened`, 'good');
   }
 
@@ -1471,6 +1566,8 @@ export class Session {
     this.manage.restore(s.manage);
     this.council.restore(s.council);
     this.snowmaking = s.guns && SNOWMAKING.includes(s.guns) ? s.guns : 'autumn';
+    // (a resort loaded after seven in the morning has had its depots looked at that day)
+    this.depotDay = this.clock.hour >= 7 ? this.clock.day : this.clock.day - 1;
     if (s.goals) this.goals.restore(s.goals);
     else this.goals.adopt();
     this.snowDay = this.clock.hour >= 7 ? this.clock.day : 0;

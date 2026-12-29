@@ -22,7 +22,9 @@ window.__views = {
   // the whole mountain from above the valley
   overview: () => { const v = g.world.village; g.setView(v.x + 1500, H(v.x, v.z) + 1300, v.z + 1500, v.x - g.world.uphill.x * 700, H(v.x, v.z) + 250, v.z - g.world.uphill.z * 700); },
 };
-window.__keys = Object.keys(g.tune).filter((k) => typeof g.tune[k] === 'boolean');
+// (two savings are read once, when the after-effects are built, and cannot be switched in a running page:
+// tools/perf/probe.js `second` builds a pipeline without them)
+window.__keys = Object.keys(g.tune).filter((k) => typeof g.tune[k] === 'boolean' && k !== 'leanStore' && k !== 'depthCopy');
 window.__all = (on) => { for (const k of window.__keys) g.tune[k] = on; };
 window.__probe = (await import('/tools/perf/probe.js')).default();
 return 'loaded in ' + Math.round(performance.now() - t0) + ' ms; ' + g.renderer.domElement.width + ' by ' + g.renderer.domElement.height + ' pixels; ' + (g.U.season.value > 0.5 ? 'summer' : 'winter') + '; savings: ' + window.__keys.join(', ');

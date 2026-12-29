@@ -1,4 +1,6 @@
 import { layoutHouses } from './houses';
+import { layoutLanes } from './lanes';
+import { layoutYards } from './yards';
 import { Simplex2 } from '../core/noise';
 import { hash2, lerp, smoothstep } from '../core/rng';
 import { OUTER_CELL, World } from './terrain';
@@ -215,8 +217,13 @@ export function scatterWorld(world: World): Scatter {
   // the same list for the simulation, which may not build over them, and for the picture
   if (!world.houses.length) {
     world.houses = layoutHouses(world, forestDensity);
+    world.lanes = layoutLanes(world, world.houses);
+    world.yards = world.lanes && layoutYards(world, world.houses, world.lanes);
     for (const o of world.houses) world.obstacles.push({ x: o.x, z: o.z, r: o.r });
   }
+
+  // the trees of the gardens are of the forest's kinds, smaller, and drawn with it
+  for (const t of world.yards?.trees ?? []) trees.push(t.x, world.heightAt(t.x, t.z) - 0.15, t.z, t.size * TREE_SCALE, (t.x * 1.7) % 6.2832, t.shape, Math.abs(t.z * 0.37) % 1);
 
   return {
     forestDensity,

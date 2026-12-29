@@ -1,3 +1,4 @@
+import { ROAD_HALF, roadwayOf } from '../gen/roadway';
 import { World } from '../gen/terrain';
 import { gradingPitch, resample, splineThrough } from '../gen/route';
 import { ADDONS, AddonId, LIFT_TYPES, LiftPace, LiftType, LiftTypeId, PACES, liftCapacity, liftNoun, ropeSpeed, windLimitOf, onSnow } from './liftTypes';
@@ -77,6 +78,8 @@ export interface RunPlan {
   width: number;
   /** a summer trail, not a piste: graded as a path is */
   trail?: boolean;
+  /** a trail laid as a cross-country track: tracks are set in the snow on it for cross-country skiers while enough lies there; a path like any other the rest of the year */
+  track?: boolean;
   /** x,y,z along the centre line every RUN_STEP metres, on the ground as it is */
   line: Float32Array;
   count: number;
@@ -134,8 +137,11 @@ export type SummerUse = 'walk' | 'bike' | 'both' | 'rest';
  */
 export type RunRule = 'auto' | 'ski' | 'path';
 export const RUN_RULE_LABEL: Record<RunRule, string> = { auto: 'By the snow', ski: 'Ski run', path: 'Path' };
-/** What a run is today: skied; walked and ridden as a path; or neither (patchy snow, a rested meadow, a trail under the snow). */
-export type RunUse = 'ski' | 'path' | 'none';
+/**
+ * What a run is today: skied; walked and ridden as a path; a cross-country track, set in the snow
+ * that lies on a trail laid for it; or neither (patchy snow, a rested meadow, a trail under the snow).
+ */
+export type RunUse = 'ski' | 'path' | 'none' | 'track';
 /**
  * "By the snow": a piste becomes a ski run on the morning the whole of it has the snow for it
  * (`SNOW_MIN`, from edge to edge and from top to bottom: nobody is to ski on grass), and stays one
@@ -155,6 +161,8 @@ export const SKI_FROM_WALKED = 0.85;
 export const OPEN_AT = [8, 15, 25];
 /** The cannons stop once this much lies where they stand, natural and made together, cm; 0: they lay their full base whatever lies. */
 export const GUNS_TO = [0, 30, 50];
+/** When a snow depot spreads its heap: after so many freezing mornings at the heap from the end of summer on; 0: on the first morning of winter; -1: only by hand. */
+export const DEPOT_AT = [1, 2, 3, 0, -1];
 /** The owner's standing rules for what opens and shuts by itself. */
 export interface Rules {
   /** the longest bare stretch that is walked across on a run the snow decides for, m (0: none) */
@@ -169,8 +177,10 @@ export interface Rules {
   houses: 'reached' | 'always';
   /** a chairlift or gondola on a day when nothing is skied: its queue sets its pace ('queue': a third of its chairs while it is quiet, more as people wait), or it runs at the pace set on its card ('set') */
   quiet: 'queue' | 'set';
+  /** when a snow depot spreads its heap: one of `DEPOT_AT` */
+  depot: number;
 }
-export const RULES_USUAL: Rules = { walkAcross: 0, openAt: 8, gunsTo: 0, lightDays: 'all', houses: 'reached', quiet: 'queue' };
+export const RULES_USUAL: Rules = { walkAcross: 0, openAt: 8, gunsTo: 0, lightDays: 'all', houses: 'reached', quiet: 'queue', depot: 2 };
 /** Every switch as it stood when the plan was kept: runs and trails (id, rule, shut, cannons running, lights on), lifts (id, mode, busy days only), the resort's own houses (id, open). */
 export interface Plan {
   name: string;
@@ -193,6 +203,24 @@ export const SUMMER_USE_LABEL: Record<SummerUse, string> = { walk: 'Footpath', b
 export const TRAIL_WIDTH = 6;
 export const TRAIL_COST_PER_M = 9;
 export const TRAIL_LIMITS = [0.12, 0.22, 0.36];
+/**
+ * A cross-country track: a trail laid on gentle ground, wide enough for a machine to set two
+ * tracks in the snow. What a metre of it costs to level and mark; the steepest it may be, and the
+ * pitches at which it is graded (thin skis with no edges: what a walker strolls up is a climb); the
+ * snow it needs before the tracks can be set, cm, on what share of it, and the share at which it
+ * is given up again; and what setting the tracks costs each morning it is open, EUR a metre.
+ */
+export const TRACK_COST_PER_M = 13;
+export const TRACK_STEEPEST = 0.17;
+export const TRACK_LIMITS = [0.05, 0.09, 0.13];
+export const TRACK_SNOW = 10;
+export const TRACK_FROM = 0.9;
+export const TRACK_UNTIL = 0.7;
+export const TRACK_SET_PER_M = 0.1;
+/** How hard a cross-country track is, by its steepest climb or fall: 0 level .. 3 for the fit. */
+export function trackClass(grade: number): number {
+  return grade < TRACK_LIMITS[0] ? 0 : grade < TRACK_LIMITS[1] ? 1 : grade < TRACK_LIMITS[2] ? 2 : 3;
+}
 /** How far to the side of a piste's middle the bikes' line runs, `s` metres down it: it swings from side to side as a flow trail does. */
 export function bikeLineOffset(s: number, width: number): number {
   return Math.sin(s / 21) * Math.min(Math.max(2, width / 2 - 6), 9);
@@ -217,6 +245,8 @@ export interface Run extends RunPlan {
   summerUse: SummerUse;
   /** a summer trail: a narrow path, not a piste; walked both ways, and never seen by anything that deals in snow */
   trail?: boolean;
+  /** a cross-country track: the share of it that has the snow for tracks to be set, as of the last look */
+  trackReady?: number;
   /** it has been shaped for bikes once: turning it back into a bike trail costs nothing more */
   bikeFit?: boolean;
   /** groomed (if the machines get to it), or left as it falls */
@@ -268,6 +298,10 @@ export interface Run extends RunPlan {
   feature?: RunFeatureId;
   /** machine-made snow lying on it, cm */
   made: number;
+  /** snow spread on it from a depot's heap, cm, and the stretch it lies on, in metres down the run from its top (no cannons are needed for it: it is carried and spread, not blown) */
+  kept: number;
+  keptFrom: number;
+  keptTo: number;
   // what the weather has made of it; kept by the running game
   /** snow at its barest point, cm, machine-made included */
   snow: number;
@@ -276,8 +310,9 @@ export interface Run extends RunPlan {
   snowTop: number;
   snowMean: number;
   /**
-   * Where the morning's look at the snow found too little to ski, for each point down the line.
-   * Ropes go up only then (and when a run is new); during the day they can only come down.
+   * Where there is too little snow to ski, for each point down the line: 1 roped off at the
+   * morning's look, 2 walked across, 3 closed at an hourly look since (4: and bare to the ground),
+   * where only those come down who are above it with no other way.
    */
   bare: Uint8Array | null;
   /** fresh untracked snow on it, cm */
@@ -382,7 +417,7 @@ export interface BusLine {
   wait: number;
 }
 /** Half the width of the valley road's carriageway, m; and half the length and depth of a car park's lot. */
-export const ROAD_HALF = 4.2;
+export { ROAD_HALF };
 export const PARKING_LOT = { hx: 30.5, hz: 21.8 };
 /** the steepest ground a car park can be terraced into; and the earth a lot on easy ground takes, which is in its price, m³ */
 export const PARKING_STEEPEST = 0.35;
@@ -579,6 +614,8 @@ export type BuildingKind =
   | 'kiosk' | 'hut' | 'restaurant' | 'chalets' | 'guesthouse' | 'hotel' | 'grand' | 'apres' | 'rink' | 'spa' | 'view' | 'patrol' | 'garage' | 'workshop' | 'blast' | 'parking' | 'shop'
   | 'lido' | 'ropes' | 'coaster' | 'zip' | 'ferrata' | 'launch'
   | 'tickets' | 'kinder' | 'meeting' | 'reservoir' | 'depot' | 'staff' | 'supply' | 'bridge' | 'chapel' | 'igloo';
+/** How far out from where it stands a viewing platform's walkway reaches, metres: its middle and its head. */
+const WALKWAY = [9, 18];
 export const BUILDING_ORDER: BuildingKind[] = ['kiosk', 'hut', 'restaurant', 'chalets', 'guesthouse', 'hotel', 'grand', 'igloo', 'apres', 'rink', 'spa', 'kinder', 'lido', 'ropes', 'coaster', 'zip', 'ferrata', 'launch', 'view', 'bridge', 'chapel', 'tickets', 'meeting', 'staff', 'supply', 'reservoir', 'depot', 'patrol', 'garage', 'workshop', 'blast', 'parking'];
 /** Things to do without skis: what a summer's day is made of beside the paths. */
 export const SUMMER_FUN: BuildingKind[] = ['lido', 'ropes', 'coaster', 'zip', 'ferrata', 'launch'];
@@ -648,7 +685,7 @@ export const BUILDING_TYPES: Record<BuildingKind, BuildingType> = {
   kinder: { id: 'kinder', name: 'Children\'s area', short: 'Kinderland', blurb: 'A fenced snow garden by the lifts: a carousel, a little igloo, painted animals and a warm room. Parents leave the children for a lesson or a morning; with a conveyor lift beside it, it is where a family\'s skiing begins.', role: 'fun', season: 'winter', places: 160, spend: 12, cost: 70_000, staffPerDay: 260, radius: 15, draw: 0.02 },
   meeting: { id: 'meeting', name: 'Ski-school meeting place', short: 'Meeting place', blurb: 'Flags, numbered posts and a shelter where the classes gather. The school is found without asking, and sells more lessons for it.', role: 'service', places: 0, spend: 0, cost: 28_000, staffPerDay: 0, radius: 8 },
   reservoir: { id: 'reservoir', name: 'Snowmaking reservoir', short: 'Reservoir', blurb: 'A lined pond with a pump house, filled from the snowmelt. The cannons draw on it instead of buying water in winter: their snow costs two fifths less and comes a quarter faster. In summer people swim in it.', role: 'service', places: 220, spend: 4, cost: 260_000, staffPerDay: 60, radius: 26 },
-  depot: { id: 'depot', name: 'Snow depot', short: 'Snow depot', blurb: 'A long heap of last winter\'s snow under sawdust and fleece. It is spread on the runs around it when the cold comes back, and they open with a base before the first snowfall.', role: 'service', places: 0, spend: 0, cost: 55_000, staffPerDay: 0, radius: 15 },
+  depot: { id: 'depot', name: 'Snow depot', short: 'Snow depot', blurb: 'A long heap of last winter\'s snow under sawdust and fleece. When the frost comes back in autumn it is spread on the runs around it, cannons or none, and they can be skied before the first snow lies.', role: 'service', places: 0, spend: 0, cost: 55_000, staffPerDay: 0, radius: 15 },
   staff: { id: 'staff', name: 'Staff house', short: 'Staff house', blurb: 'Rooms and a canteen for the people who work here. Staff who can live in the resort stay for the season, and every crew costs less to keep.', role: 'service', places: 0, spend: 0, cost: 190_000, staffPerDay: 0, radius: 13 },
   supply: { id: 'supply', name: 'Supply depot', short: 'Supply depot', blurb: 'A loading hall on the road at a valley station: goods come by the lorry, are sorted and go up in full loads. Everything the huts and hotels up the mountain sell costs less to bring to them.', role: 'service', places: 0, spend: 0, cost: 110_000, staffPerDay: 150, radius: 13 },
   bridge: { id: 'bridge', name: 'Suspension bridge', short: 'Bridge', blurb: 'A footbridge of cable and planks hung across a gully. People come to walk out over the drop, and it is on every postcard afterwards.', role: 'fun', places: 700, spend: 6, cost: 240_000, staffPerDay: 80, radius: 7, draw: 0.04 },
@@ -784,12 +821,16 @@ export interface Building extends BuildingPlan {
   idle?: boolean;
   /** somebody could get to it at some time today (so its crew came up, and is paid for the day) */
   reached?: boolean;
+  /** a snow depot: its heap lies under its cover, ready to be spread; and the freezing mornings it has seen since the end of summer */
+  heap?: boolean;
+  frosts?: number;
 }
 
 const HUT_NAMES = ['Almhütte', 'Hirschenalm', 'Zirbenhütte', 'Jausenstation', 'Bergrast', 'Enzianhütte', 'Sonnenalm', 'Steinadlerhütte', 'Latschenhütte', 'Wurzelalm'];
 const KIOSK_NAMES = ['Schirmbar', 'Gamsbar', 'Schneebar', 'Pistenstopp', 'Sonnenbar', 'Hasenbar', 'Glühweinstand', 'Eisbar'];
 const RESTAURANT_NAMES = ['Gipfelrestaurant', 'Panoramastube', 'Sonnenterrasse', 'Gipfelstube', 'Bergrestaurant Kristall', 'Adlerblick'];
 const LODGE_NAMES = ['Gasthof Post', 'Haus Edelweiss', 'Hotel Alpenhof', 'Pension Sonnblick', 'Berghotel Kaiser', 'Gasthof Hirschen', 'Haus Morgenrot', 'Hotel Bergkristall'];
+const TRACK_NAMES = ['Talloipe', 'Sonnenloipe', 'Waldloipe', 'Wiesenloipe', 'Bachloipe', 'Auenloipe', 'Dorfloipe', 'Seeloipe', 'Lärchenloipe', 'Panoramaloipe', 'Mühlenloipe', 'Mondscheinloipe'];
 const TRAIL_NAMES = ['Almweg', 'Panoramaweg', 'Höhenweg', 'Waldsteig', 'Sonnenweg', 'Gamssteig', 'Jägersteig', 'Wiesenweg', 'Lärchenweg', 'Aussichtsweg', 'Bachsteig', 'Seeweg', 'Gratweg', 'Murmeltiersteig', 'Kapellenweg', 'Zirbenweg', 'Quellenweg', 'Hirtensteig'];
 const OTHER_NAMES: Partial<Record<BuildingKind, string[]>> = {
   chalets: ['Chalets Arnika', 'Chalets Zirbe', 'Chalets Almrausch', 'Chalets Lärche', 'Chalets Silberdistel', 'Chalets Enzian'],
@@ -880,11 +921,11 @@ export interface SaveData {
   seed: number;
   /** `id` on runs, lifts and buildings: the number each had, kept across saving (absent in old saves) */
   /** summer trails: their points in the order they were laid, and what they are for */
-  trails?: { id?: number; name: string; points: number[]; use?: SummerUse; fit?: boolean; rule?: RunRule; back?: [RunRule, number]; is?: RunUse; closed?: boolean }[];
-  runs: { id?: number; name: string; points: number[]; width: number; rule?: RunRule; back?: [RunRule, number]; is?: RunUse; summer?: SummerUse; fit?: boolean; smooth: boolean; bench?: boolean; groom?: boolean; groomAt?: number; closed?: boolean; cannons?: boolean; snowOn?: boolean; made?: number; gunFrom?: number; gunTo?: number; lights?: boolean; lightsOn?: boolean; feature?: RunFeatureId; bare?: number[] }[];
+  trails?: { id?: number; name: string; points: number[]; use?: SummerUse; fit?: boolean; rule?: RunRule; back?: [RunRule, number]; is?: RunUse; closed?: boolean; track?: boolean }[];
+  runs: { id?: number; name: string; points: number[]; width: number; rule?: RunRule; back?: [RunRule, number]; is?: RunUse; summer?: SummerUse; fit?: boolean; smooth: boolean; bench?: boolean; groom?: boolean; groomAt?: number; closed?: boolean; cannons?: boolean; snowOn?: boolean; made?: number; kept?: number[]; gunFrom?: number; gunTo?: number; lights?: boolean; lightsOn?: boolean; feature?: RunFeatureId; bare?: number[] }[];
   /** `pts` is x,z of each station in order; old saves have the two ends as `a` and `b` */
   lifts: { id?: number; type: LiftTypeId; name: string; pts?: number[]; a?: [number, number]; b?: [number, number]; addons?: AddonId[]; mode?: LiftMode; summer?: boolean; carriers?: number; pace?: LiftPace | 'auto'; paceNow?: LiftPace; shut?: number[]; days?: 'busy'; back?: LiftMode }[];
-  buildings?: { id?: number; kind: BuildingKind; name: string; x: number; z: number; rot: number; open: boolean; price: number; owner?: 'village'; family?: string; site?: number; cost?: number; extras?: ExtraId[]; service?: Service; melted?: boolean; drive?: number[] }[];
+  buildings?: { id?: number; kind: BuildingKind; name: string; x: number; z: number; rot: number; open: boolean; price: number; owner?: 'village'; family?: string; site?: number; cost?: number; extras?: ExtraId[]; service?: Service; melted?: boolean; heap?: boolean; frosts?: number; drive?: number[] }[];
   /** cell index, height change in centimetres, ... */
   heights: number[];
   /** start, length, ... of cleared cells */
@@ -972,7 +1013,7 @@ export class Resort {
   /** what the last undo gave back or took, in money */
   undoneMoney = 0;
   /** runs drawn white by their machine snow */
-  private whiteRuns = new Set<number>();
+  private whiteRuns = new Map<number, number>();
   /** the day the last undone action was paid for */
   undoneStamp = 0;
   /** the last undone action had put up a lift or a building: things with a second-hand value */
@@ -1645,6 +1686,7 @@ export class Resort {
         }
         if (cover > world.pisteCover[k]) world.pisteCover[k] = cover;
         if (run.made > 5 && cover > world.pisteSnow[k] && this.gunned(run, this.fpIdx[k])) world.pisteSnow[k] = cover;
+        if (run.kept > 5 && cover > world.pisteSnow[k] && this.keptOn(run, this.fpIdx[k])) world.pisteSnow[k] = cover;
       }
     }
     this.emit({ kind: 'layers', rect });
@@ -1652,7 +1694,7 @@ export class Resort {
   }
 
   /** what each run's snow looked like when it was last drawn: how worn, and how thin at each point down it */
-  private coverOf = new Map<number, { sig: string; wear: number; thin: Uint8Array; deep: Uint8Array }>();
+  private coverOf = new Map<number, { sig: string; wear: number; soft: number; thin: Uint8Array; deep: Uint8Array }>();
 
   /**
    * The snow at each point down a run, cm: what lies there naturally and the machine snow where
@@ -1676,7 +1718,7 @@ export class Resort {
         d = Math.min(d, depthAt(x - dz * h, z + dx * h), depthAt(x + dz * h, z - dx * h));
       }
     }
-    return d + (r.made > 0 && this.gunned(r, i) ? r.made : 0);
+    return d + (r.made > 0 && this.gunned(r, i) ? r.made : 0) + (this.keptOn(r, i) ? r.kept : 0);
   }
 
   /** Where a run's snow is thinnest: how much lies there, and how far down the run that is, m. */
@@ -1751,10 +1793,11 @@ export class Resort {
         r.gapAt = longestAt * RUN_STEP;
         r.gapLength = Math.min(r.length, longest * RUN_STEP);
       } else r.coverNow = undefined;
-      const sig = `${wear}|${r.count}|${thin.join('')}|${deep.join(',')}`;
+      const soft = depthAt ? Math.round(Math.min(1, Math.max(0, r.powder - 1) / 5) * 5) / 5 : 0;
+      const sig = `${wear}|${soft}|${r.count}|${thin.join('')}|${deep.join(',')}`;
       const was = this.coverOf.get(r.id);
       if (was && was.sig === sig) continue;
-      this.coverOf.set(r.id, { sig, wear, thin, deep });
+      this.coverOf.set(r.id, { sig, wear, soft, thin, deep });
       this.stampCover(r.rect);
     }
     for (const id of this.coverOf.keys()) if (!alive.has(id)) this.coverOf.delete(id);
@@ -1769,6 +1812,7 @@ export class Resort {
     for (let j = rect.j0; j <= rect.j1; j++) {
       for (let i = rect.i0; i <= rect.i1; i++) {
         world.pisteWear[j * n + i] = 0;
+        world.pisteSoft[j * n + i] = 0;
         world.pisteDeep[j * n + i] = 255;
       }
     }
@@ -1784,6 +1828,8 @@ export class Resort {
         if (i < rect.i0 || i > rect.i1 || j < rect.j0 || j > rect.j1) continue;
         const wear = Math.round(c.wear * 255);
         if (wear > world.pisteWear[k]) world.pisteWear[k] = wear;
+        const soft = Math.round(c.soft * 255);
+        if (soft > world.pisteSoft[k]) world.pisteSoft[k] = soft;
         const t = (j - rect.j0) * w + (i - rect.i0);
         const thin = Math.round(c.thin[this.fpIdx[k]] * 25.4);
         if (thin < thinHere[t]) thinHere[t] = thin;
@@ -1831,7 +1877,7 @@ export class Resort {
         p.cost += this.earthCost(moved * this.cell * this.cell, (act as { bench?: number }).bench ?? 0);
       }
     }
-    const run: Run = { ...p, id: this.takeId(opts.id), name, smooth: !!opts.smooth, bench: !!opts.bench, groom: opts.groom !== false, groomAt: opts.groomAt ?? 1, closed: !!opts.closed, rule: opts.rule ?? 'auto', use: this.newUse, cover: this.newUse === 'ski' ? 1 : 0, white: this.newUse === 'ski' ? 1 : 0, surface: 1, rect: this.runRect(p.line, p.count, p.width), cannons: !!opts.cannons, snowOn: opts.snowOn !== false, gunFrom: 0, gunTo: p.length, lights: !!opts.lights, lightsOn: opts.lightsOn !== false, made: opts.made ?? 0, snow: 60, snowAt: 0, snowTop: 60, snowMean: 60, bare: null, powder: 0, slush: 0, thin: 0, shutLength: 0, walked: 0, making: false, scenery: this.scenery.along(p.line, p.count), summerUse: opts.summerUse ?? 'walk' };
+    const run: Run = { ...p, id: this.takeId(opts.id), name, smooth: !!opts.smooth, bench: !!opts.bench, groom: opts.groom !== false, groomAt: opts.groomAt ?? 1, closed: !!opts.closed, rule: opts.rule ?? 'auto', use: this.newUse, cover: this.newUse === 'ski' ? 1 : 0, white: this.newUse === 'ski' ? 1 : 0, surface: 1, rect: this.runRect(p.line, p.count, p.width), cannons: !!opts.cannons, snowOn: opts.snowOn !== false, gunFrom: 0, gunTo: p.length, lights: !!opts.lights, lightsOn: opts.lightsOn !== false, made: opts.made ?? 0, kept: 0, keptFrom: 0, keptTo: 0, snow: 60, snowAt: 0, snowTop: 60, snowMean: 60, bare: null, powder: 0, slush: 0, thin: 0, shutLength: 0, walked: 0, making: false, scenery: this.scenery.along(p.line, p.count), summerUse: opts.summerUse ?? 'walk' };
     this.undecided.add(run.id);
     if (opts.gunTo !== undefined) {
       run.gunFrom = clamp(opts.gunFrom ?? 0, 0, p.length);
@@ -2176,6 +2222,7 @@ export class Resort {
       let ski = 0;
       let ready = 0;
       let lying = 0;
+      let deep = 0;
       let n = 0;
       // (every point: one bare stretch is enough to keep a run from opening; `longest` is the longest such stretch, in points)
       let gap = 0;
@@ -2189,17 +2236,21 @@ export class Resort {
         } else if (++gap > longest) longest = gap;
         if (d >= openAt) ready++;
         if (d >= PATH_SNOW) lying++;
+        if (d >= TRACK_SNOW) deep++;
         n++;
       }
       r.cover = ski / n;
       r.white = lying / n;
       r.ready = ready / n;
+      if (r.track) r.trackReady = deep / n;
       // all of it under the snow the owner asks for; or, where short bare stretches may be walked, all but such stretches
       const across = this.rules.walkAcross;
       const whole = ready >= n * SKI_FROM || (across > 0 && longest * RUN_STEP <= across && ready >= n * SKI_FROM_WALKED);
       const was = r.use;
       let now: RunUse;
-      if (r.trail) now = r.rule === 'path' || r.white < PATH_CLEAR ? 'path' : 'none';
+      // (a cross-country track: its tracks are set while enough snow lies along it, and it is given up when too much of it has gone)
+      if (r.trail && r.track && r.rule !== 'path' && deep >= n * (was === 'track' ? TRACK_UNTIL : TRACK_FROM)) now = 'track';
+      else if (r.trail) now = r.rule === 'path' || r.white < PATH_CLEAR ? 'path' : 'none';
       else if (r.rule === 'ski') now = 'ski';
       else if (r.rule === 'path') now = r.summerUse === 'rest' ? 'none' : 'path';
       else if (was === 'ski' ? r.cover >= SKI_UNTIL : whole) now = 'ski';
@@ -2235,6 +2286,7 @@ export class Resort {
     if (change.walkAcross !== undefined && WALK_ACROSS.includes(change.walkAcross)) next.walkAcross = change.walkAcross;
     if (change.openAt !== undefined && OPEN_AT.includes(change.openAt)) next.openAt = change.openAt;
     if (change.gunsTo !== undefined && GUNS_TO.includes(change.gunsTo)) next.gunsTo = change.gunsTo;
+    if (change.depot !== undefined && DEPOT_AT.includes(change.depot)) next.depot = change.depot;
     if (change.lightDays === 'all' || change.lightDays === 'busy') next.lightDays = change.lightDays;
     if (change.houses === 'reached' || change.houses === 'always') next.houses = change.houses;
     if (change.quiet === 'queue' || change.quiet === 'set') next.quiet = change.quiet;
@@ -2361,6 +2413,16 @@ export class Resort {
     return changed;
   }
 
+  /** The cross-country tracks open today, m; and what setting them this morning costs. */
+  get trackLength(): number {
+    let m = 0;
+    for (const r of this.trails) if (r.use === 'track' && !r.closed) m += r.length;
+    return m;
+  }
+  trackCost(): number {
+    return this.trackLength * TRACK_SET_PER_M;
+  }
+
   /** The paths kept open under the snow today: what rolling a track along them costs. */
   winterPathCost(): number {
     let m = 0;
@@ -2378,10 +2440,11 @@ export class Resort {
    * the ground as it is. It may climb or fall (people walk it both ways), it fells nothing but
    * the trees it meets, and it is graded by how steeply it goes, not by any tilt across it.
    */
-  planTrail(pointsIn: number[]): RunPlan {
+  planTrail(pointsIn: number[], track = false): RunPlan {
     const w = this.world;
     const p = this.planRun(pointsIn, TRAIL_WIDTH, true);
     p.trail = true;
+    if (track) p.track = true;
     const issues: string[] = [];
     const notes: string[] = [];
     p.issues = issues;
@@ -2399,21 +2462,23 @@ export class Resort {
     let blocked = false;
     let cliff = 0;
     let up = 0;
+    let pitch = 0;
     for (let i = 0; i < p.count; i++) {
       const x = p.line[i * 3];
       const z = p.line[i * 3 + 2];
       p.steep[i] = Math.abs(p.along[i]);
       if (p.along[i] < -0.02) up++;
       if (p.steep[i] > 0.7) cliff++;
+      if (p.steep[i] > TRACK_STEEPEST) pitch++;
       if (!this.inBounds(x, z, 70)) outside = true;
       if (this.inLake(x, z, p.line[i * 3 + 1])) wet = true;
       if (this.blockedBy(x, z, 2)) blocked = true;
     }
     p.uphillLength = up * RUN_STEP;
     p.maxGrade = gradingPitch(p.steep, 0, p.count);
-    p.cls = trailClass(p.maxGrade);
+    p.cls = track ? trackClass(p.maxGrade) : trailClass(p.maxGrade);
     p.difficulty = DIFFICULTIES[p.cls];
-    p.cost = Math.max(500, Math.round((p.length * TRAIL_COST_PER_M) / 100) * 100);
+    p.cost = Math.max(500, Math.round((p.length * (track ? TRACK_COST_PER_M : TRAIL_COST_PER_M)) / 100) * 100);
     const held = this.heldAlong(p.line, p.count, 3);
     if (held) issues.push(closedWords(held));
     if (p.length < 60) issues.push('Too short: a trail needs at least 60 m');
@@ -2421,7 +2486,9 @@ export class Resort {
     if (wet) issues.push('Crosses the lake');
     if (blocked) issues.push('Runs into a building');
     if (cliff * RUN_STEP >= 30) issues.push(`${cliff * RUN_STEP} m of it is too steep for a path (over 70%): take it up in zigzags`);
+    else if (track && pitch * RUN_STEP >= 30) issues.push(`${pitch * RUN_STEP} m of it is too steep for a cross-country track (over ${Math.round(TRACK_STEEPEST * 100)}%): keep to the valley floor and the gentle meadows, or go round`);
     if (issues.length) return p;
+    if (track) notes.push(`Tracks are set on it while ${TRACK_SNOW} cm of snow lie along it; the rest of the year it is a footpath`);
     // where it leads: a view at either end is somewhere to walk to
     const last = p.count - 1;
     for (const i of [0, last]) {
@@ -2446,9 +2513,9 @@ export class Resort {
 
   addTrail(plan: RunPlan, opts: { name?: string; record?: boolean; id?: number; use?: SummerUse; fit?: boolean; rule?: RunRule; closed?: boolean } = {}): Run {
     const act: Action = { label: '', hIdx: [], hOld: [], cIdx: [] };
-    const name = opts.name ?? this.freeName(TRAIL_NAMES, this.trails.map((r) => r.name));
+    const name = opts.name ?? this.freeName(plan.track ? TRACK_NAMES : TRAIL_NAMES, this.trails.map((r) => r.name));
     const use: SummerUse = opts.use === 'bike' || opts.use === 'both' ? opts.use : 'walk';
-    const run: Run = { ...plan, id: this.takeId(opts.id), name, summerUse: use, trail: true, smooth: false, bench: false, groom: false, groomAt: 1, closed: !!opts.closed, rule: opts.rule === 'path' ? 'path' : 'auto', use: opts.rule === 'path' || this.newUse !== 'ski' ? 'path' : 'none', cover: 0, white: this.newUse === 'ski' ? 1 : 0, surface: 1, rect: this.runRect(plan.line, plan.count, plan.width), cannons: false, snowOn: false, gunFrom: 0, gunTo: plan.length, lights: false, lightsOn: false, made: 0, snow: 0, snowAt: 0, snowTop: 0, snowMean: 0, bare: null, powder: 0, slush: 0, thin: 0, shutLength: 0, walked: 0, making: false, scenery: this.scenery.along(plan.line, plan.count) };
+    const run: Run = { ...plan, id: this.takeId(opts.id), name, summerUse: use, trail: true, smooth: false, bench: false, groom: false, groomAt: 1, closed: !!opts.closed, rule: opts.rule === 'path' ? 'path' : 'auto', use: opts.rule === 'path' || this.newUse !== 'ski' ? 'path' : 'none', cover: 0, white: this.newUse === 'ski' ? 1 : 0, surface: 1, rect: this.runRect(plan.line, plan.count, plan.width), cannons: false, snowOn: false, gunFrom: 0, gunTo: plan.length, lights: false, lightsOn: false, made: 0, kept: 0, keptFrom: 0, keptTo: 0, snow: 0, snowAt: 0, snowTop: 0, snowMean: 0, bare: null, powder: 0, slush: 0, thin: 0, shutLength: 0, walked: 0, making: false, scenery: this.scenery.along(plan.line, plan.count) };
     this.undecided.add(run.id);
     // the trees that stand on the path itself come down, and no more
     const w = this.world;
@@ -3287,6 +3354,11 @@ export class Resort {
       if (locked || this.blockedBy(x, z, t.radius * BUILD_CORE + (villager ? 5 : 0))) issues.push('Something is already built there');
       if (kind !== 'parking' && this.roadDistance(x, z) < t.radius * BUILD_CORE + 6) issues.push('On a road: put it beside the road');
       for (const b of this.buildings) if (b.id !== moving && Math.hypot(b.x - x, b.z - z) < (BUILDING_TYPES[b.kind].radius + t.radius) * 0.82 + 1) issues.push(`Too close to ${b.name}`);
+      // a platform's walkway reaches out over the drop, where people stand: nothing is built into it
+      for (const b of this.buildings) {
+        if (b.id === moving || b.kind !== 'view') continue;
+        if (WALKWAY.some((d) => Math.hypot(b.x + Math.sin(b.rot) * d - x, b.z + Math.cos(b.rot) * d - z) < t.radius * 0.82 + 3)) issues.push(`In the way of the walkway of ${b.name}`);
+      }
       // clear of the rail of a coaster, and of where a zip line comes down
       for (const b of this.buildings) {
         if (b.id === moving) continue;
@@ -3401,6 +3473,18 @@ export class Resort {
       plan.view = this.scenery.open01(x, z);
       if (plan.view < VIEW_FINE) issues.push('Not much of a view from here: the Views map (key 6) shows where there is one');
       else notes.push(`A ${viewWord(plan.view)} view: the better it is, the more come up for it`);
+      if (!fixed) {
+        // the walkway is where people stand: it does not run into a station or another house
+        for (const d of WALKWAY) {
+          const hx = x + Math.sin(plan.rot) * d;
+          const hz = z + Math.cos(plan.rot) * d;
+          const station = this.lifts.find((l) => l.stations.some((st) => Math.hypot(st.x - hx, st.z - hz) < 13));
+          const house = this.buildings.find((b) => b.id !== moving && Math.hypot(b.x - hx, b.z - hz) < BUILDING_TYPES[b.kind].radius * 0.82 + 3);
+          if (!station && !house) continue;
+          issues.push(`Turn it ([ and ]) or move it: its walkway would run into ${station ? station.name : house!.name}`);
+          break;
+        }
+      }
     } else if (kind === 'lido') {
       // on the shore: the beach looks out over the water, and the jetty has to reach it
       const dir = this.waterDir(x, z, 46);
@@ -3583,9 +3667,9 @@ export class Resort {
       if (this.buildings.some((b) => b.kind === 'reservoir' && b.id !== moving)) notes.push('There is a reservoir already: a second one saves nothing more');
     } else if (kind === 'depot') {
       if (g.grade > 0.25) issues.push(`Too steep for the heap (${Math.round(g.grade * 100)}%)`);
-      const near = this.runs.filter((r) => r.count >= 2 && this.nearRect(r.rect, x, z, DEPOT_REACH) && Resort.nearestOn(r, x, z).d <= DEPOT_REACH);
-      if (!near.length) issues.push(`No run within ${DEPOT_REACH} m: the snow has to be spread from here`);
-      else notes.push(`When winter begins, ${near.length === 1 ? near[0].name : `${near.length} runs`} within ${DEPOT_REACH} m start${near.length === 1 ? 's' : ''} with a base of saved snow`);
+      const cover = this.depotCover(x, z);
+      if (!cover.length) issues.push(`No run within ${DEPOT_REACH} m: the snow has to be spread from here`);
+      else for (const c of cover) notes.push(c.whole ? `Its snow covers all of ${c.run.name} (${Math.round(c.run.length)} m)` : `Its snow covers ${Math.round((c.to - c.from) / 10) * 10} m of ${c.run.name}: the rest needs snow of its own before the run opens`);
     } else if (kind === 'staff') {
       if (baseD > 900) issues.push('Too far from the village or a valley station: the staff have to get to work');
       else notes.push(this.buildings.some((b) => b.kind === 'staff' && b.id !== moving) ? 'There is a staff house already: a second one saves nothing more' : `Every wage in the resort falls by ${Math.round((1 - STAFF_HOUSE) * 100)} %`);
@@ -4689,9 +4773,10 @@ export class Resort {
   private clearRoad(): void {
     const w = this.world;
     const road = w.road;
+    const way = roadwayOf(w);
     let rect: Rect | null = null;
     for (let q = 0; q < road.length; q += 2) {
-      const r = this.forCircle(road[q], road[q + 1], ROAD_HALF + 7, (k) => {
+      const r = this.forCircle(road[q], road[q + 1], ROAD_HALF + 7 + (way ? Math.max(way.wide[0][q / 2], way.wide[1][q / 2]) : 0), (k) => {
         w.cleared[k] = 1;
       });
       rect = rect ? { i0: Math.min(rect.i0, r.i0), j0: Math.min(rect.j0, r.j0), i1: Math.max(rect.i1, r.i1), j1: Math.max(rect.j1, r.j1) } : r;
@@ -4731,6 +4816,16 @@ export class Resort {
     };
     const road = w.road;
     for (let q = 0; q < road.length; q += 2) disc(road[q], road[q + 1], ROAD_HALF + 2.2);
+    const way = roadwayOf(w);
+    // (and the strip beside it where cars are left)
+    const at = { x: 0, y: 0, z: 0, tx: 0, tz: 0 };
+    for (let i = 0; way && i < way.n; i++) {
+      for (const k of [0, 1] as const) {
+        if (way.wide[k][i] < 0.5) continue;
+        way.point(way.at[i], (k ? -1 : 1) * (ROAD_HALF + way.wide[k][i] - 2.2), at);
+        disc(at.x, at.z, 4.2);
+      }
+    }
     // a trodden path is bare earth, and so is the line the bikes have worn down a piste
     const bare = (r: Run, off: ((s: number) => number) | null, reach: number): void => {
       for (let i = 0; i < r.count; i++) {
@@ -4883,6 +4978,58 @@ export class Resort {
     return r.cannons && at >= r.gunFrom - RUN_STEP / 2 && at <= r.gunTo + RUN_STEP / 2;
   }
 
+  /** Does snow spread from a depot's heap lie at this point of a run? */
+  keptOn(r: Run, i: number): boolean {
+    const at = i * RUN_STEP;
+    return r.kept > 0 && at >= r.keptFrom - RUN_STEP / 2 && at <= r.keptTo + RUN_STEP / 2;
+  }
+
+  /**
+   * What a snow depot standing at a place covers: for each run within its reach, the stretch of
+   * it (metres down from the top) that lies within that reach, and whether that is all of it.
+   */
+  depotCover(x: number, z: number): { run: Run; from: number; to: number; whole: boolean }[] {
+    const out: { run: Run; from: number; to: number; whole: boolean }[] = [];
+    for (const r of this.runs) {
+      if (r.count < 2 || r.trail || !this.nearRect(r.rect, x, z, DEPOT_REACH)) continue;
+      let a = -1;
+      let b = -1;
+      for (let i = 0; i < r.count; i++) {
+        if (Math.hypot(r.line[i * 3] - x, r.line[i * 3 + 2] - z) > DEPOT_REACH) continue;
+        if (a < 0) a = i;
+        b = i;
+      }
+      if (a < 0) continue;
+      out.push({ run: r, from: a * RUN_STEP, to: Math.min(r.length, b * RUN_STEP), whole: a === 0 && b === r.count - 1 });
+    }
+    return out;
+  }
+
+  /**
+   * Spread a depot's heap: `cm` on the stretch within its reach of every run round it that is not
+   * kept as a path. The snow is carried out by snowcat, not blown: it lies with cannons or without.
+   * Says what was covered.
+   */
+  spreadDepot(b: Building, cm: number): { run: Run; from: number; to: number; whole: boolean }[] {
+    const cover = this.depotCover(b.x, b.z).filter((c) => c.run.rule !== 'path');
+    for (const c of cover) {
+      const r = c.run;
+      if (r.kept > 0.5) {
+        r.keptFrom = Math.min(r.keptFrom, c.from);
+        r.keptTo = Math.max(r.keptTo, c.to);
+      } else {
+        r.keptFrom = c.from;
+        r.keptTo = c.to;
+      }
+      r.kept = Math.max(r.kept, cm);
+      this.refreshRunSnow(r, true);
+    }
+    b.heap = false;
+    delete b.frosts;
+    this.emit({ kind: 'runs' });
+    return cover;
+  }
+
   /** Square metres of run the cannons cover. */
   gunArea(r: Run): number {
     return Math.max(0, r.gunTo - r.gunFrom) * r.width;
@@ -4920,11 +5067,11 @@ export class Resort {
     this.emit({ kind: 'history' });
   }
 
-  /** Machine snow came or went on a run: redraw its white ribbon. */
-  refreshRunSnow(r: Run): void {
-    const white = r.made > 5;
-    if (white === this.whiteRuns.has(r.id)) return;
-    if (white) this.whiteRuns.add(r.id);
+  /** Machine snow, or snow from a depot, came or went on a run: redraw its white ribbon. */
+  refreshRunSnow(r: Run, anyway = false): void {
+    const white = (r.made > 5 ? 1 : 0) + (r.kept > 5 ? 2 : 0);
+    if (!anyway && white === (this.whiteRuns.get(r.id) ?? 0)) return;
+    if (white) this.whiteRuns.set(r.id, white);
     else this.whiteRuns.delete(r.id);
     this.restamp(r.rect);
   }
@@ -4955,9 +5102,9 @@ export class Resort {
     return {
       v: 1,
       seed: w.seed,
-      trails: this.trails.map((t) => ({ id: t.id, name: t.name, points: t.points.map(r1), use: t.summerUse, ...(t.bikeFit ? { fit: true } : {}), ...(t.rule !== 'auto' ? { rule: t.rule } : {}), ...(t.use !== 'path' ? { is: t.use } : {}), ...(t.closed ? { closed: true } : {}), ...(t.back ? { back: [t.back.rule, t.back.closed ? 1 : 0] as [RunRule, number] } : {}) })),
-      runs: this.runs.map((r) => ({ id: r.id, name: r.name, points: r.points.map(r1), width: r.width, ...(r.summerUse !== 'walk' ? { summer: r.summerUse } : {}), ...(r.bikeFit ? { fit: true } : {}), smooth: r.smooth, ...(r.bench ? { bench: true } : {}), groom: r.groom, ...(r.groomAt < 1 ? { groomAt: r.groomAt } : {}), ...(r.closed ? { closed: true } : {}), ...(r.rule !== 'auto' ? { rule: r.rule } : {}), ...(r.back ? { back: [r.back.rule, r.back.closed ? 1 : 0] as [RunRule, number] } : {}), ...(r.use !== 'ski' ? { is: r.use } : {}), cannons: r.cannons, snowOn: r.snowOn, made: Math.round(r.made), ...(r.bare ? { bare: spans(r.bare) } : {}), ...(r.cannons && (r.gunFrom > 1 || r.gunTo < r.length - 1) ? { gunFrom: Math.round(r.gunFrom), gunTo: Math.round(r.gunTo) } : {}), ...(r.lights ? { lights: true, lightsOn: r.lightsOn } : {}), ...(r.feature ? { feature: r.feature } : {}) })),
-      buildings: this.buildings.map((b) => ({ id: b.id, kind: b.kind, name: b.name, x: r1(b.x), z: r1(b.z), rot: Math.round(b.rot * 100) / 100, open: b.open, price: b.price, ...(b.owner ? { owner: b.owner, family: b.family, site: b.site ?? 0 } : {}), ...(b.owner || b.cost === BUILDING_TYPES[b.kind].cost ? {} : { cost: b.cost }), ...(b.drive ? { drive: b.drive.line.map((v) => Math.round(v)) } : {}), ...(b.extras?.length ? { extras: [...b.extras] } : {}), ...(b.service === 'self' ? { service: b.service } : {}), ...(b.melted ? { melted: true } : {}) })),
+      trails: this.trails.map((t) => ({ id: t.id, name: t.name, points: t.points.map(r1), use: t.summerUse, ...(t.track ? { track: true } : {}), ...(t.bikeFit ? { fit: true } : {}), ...(t.rule !== 'auto' ? { rule: t.rule } : {}), ...(t.use !== 'path' ? { is: t.use } : {}), ...(t.closed ? { closed: true } : {}), ...(t.back ? { back: [t.back.rule, t.back.closed ? 1 : 0] as [RunRule, number] } : {}) })),
+      runs: this.runs.map((r) => ({ id: r.id, name: r.name, points: r.points.map(r1), width: r.width, ...(r.summerUse !== 'walk' ? { summer: r.summerUse } : {}), ...(r.bikeFit ? { fit: true } : {}), smooth: r.smooth, ...(r.bench ? { bench: true } : {}), groom: r.groom, ...(r.groomAt < 1 ? { groomAt: r.groomAt } : {}), ...(r.closed ? { closed: true } : {}), ...(r.rule !== 'auto' ? { rule: r.rule } : {}), ...(r.back ? { back: [r.back.rule, r.back.closed ? 1 : 0] as [RunRule, number] } : {}), ...(r.use !== 'ski' ? { is: r.use } : {}), cannons: r.cannons, snowOn: r.snowOn, made: Math.round(r.made), ...(r.kept >= 0.5 ? { kept: [Math.round(r.kept * 10) / 10, Math.round(r.keptFrom), Math.round(r.keptTo)] } : {}), ...(r.bare ? { bare: spans(r.bare) } : {}), ...(r.cannons && (r.gunFrom > 1 || r.gunTo < r.length - 1) ? { gunFrom: Math.round(r.gunFrom), gunTo: Math.round(r.gunTo) } : {}), ...(r.lights ? { lights: true, lightsOn: r.lightsOn } : {}), ...(r.feature ? { feature: r.feature } : {}) })),
+      buildings: this.buildings.map((b) => ({ id: b.id, kind: b.kind, name: b.name, x: r1(b.x), z: r1(b.z), rot: Math.round(b.rot * 100) / 100, open: b.open, price: b.price, ...(b.owner ? { owner: b.owner, family: b.family, site: b.site ?? 0 } : {}), ...(b.owner || b.cost === BUILDING_TYPES[b.kind].cost ? {} : { cost: b.cost }), ...(b.drive ? { drive: b.drive.line.map((v) => Math.round(v)) } : {}), ...(b.extras?.length ? { extras: [...b.extras] } : {}), ...(b.service === 'self' ? { service: b.service } : {}), ...(b.melted ? { melted: true } : {}), ...(b.heap !== undefined ? { heap: b.heap } : {}), ...(b.frosts ? { frosts: b.frosts } : {}) })),
       lifts: this.lifts.map((l) => ({ id: l.id, type: l.type, name: l.name, pts: l.stations.flatMap((p) => [r1(p.x), r1(p.z)]), addons: l.addons, mode: l.mode, summer: l.summer, ...(l.pace !== 'full' ? { pace: l.pace } : {}), ...(l.pace === 'auto' || l.paceNow !== l.pace ? { paceNow: l.paceNow } : {}), ...(l.sections.some((s) => s.shut) ? { shut: l.sections.map((s) => (s.shut ? 1 : 0)) } : {}), ...(l.days === 'busy' ? { days: 'busy' as const } : {}), ...(l.back ? { back: l.back } : {}) })),
       heights,
       cleared,
@@ -5000,6 +5147,11 @@ export class Resort {
       if (r.rule === 'ski' || r.rule === 'path') run.rule = r.rule;
       if (Array.isArray(r.back)) run.back = { rule: r.back[0] === 'ski' || r.back[0] === 'path' ? r.back[0] : 'auto', closed: !!r.back[1] };
       run.use = r.is === 'path' || r.is === 'none' ? r.is : 'ski';
+      if (Array.isArray(r.kept) && r.kept.length === 3 && r.kept[0] > 0) {
+        run.kept = r.kept[0];
+        run.keptFrom = clamp(r.kept[1], 0, run.length);
+        run.keptTo = clamp(r.kept[2], run.keptFrom, run.length);
+      }
       if (r.feature && RUN_FEATURES[r.feature]) run.feature = r.feature;
       // the ropes as they stood: the morning's verdict holds for the rest of that day
       if (r.bare) {
@@ -5009,8 +5161,8 @@ export class Resort {
     }
     for (const t of data.trails ?? []) {
       if (!Array.isArray(t.points) || t.points.length < 4) continue;
-      const trail = this.addTrail(this.planTrail(t.points), { name: t.name, record: false, id: idOf(t), use: t.use, fit: !!t.fit, rule: t.rule, closed: !!t.closed });
-      trail.use = t.is === 'none' ? 'none' : 'path';
+      const trail = this.addTrail(this.planTrail(t.points, !!t.track), { name: t.name, record: false, id: idOf(t), use: t.use, fit: !!t.fit, rule: t.rule, closed: !!t.closed });
+      trail.use = t.is === 'none' ? 'none' : t.is === 'track' && trail.track ? 'track' : 'path';
       if (Array.isArray(t.back)) trail.back = { rule: t.back[0] === 'path' ? 'path' : 'auto', closed: !!t.back[1] };
     }
     for (const b of data.buildings ?? []) {
@@ -5024,6 +5176,8 @@ export class Resort {
       if (b.extras) built.extras = b.extras.filter((x) => EXTRAS[x] && EXTRAS[x].kinds.includes(b.kind));
       if (b.service === 'self') built.service = 'self';
       if (b.melted) built.melted = true;
+      if (built.kind === 'depot' && typeof b.heap === 'boolean') built.heap = b.heap;
+      if (built.kind === 'depot' && b.frosts) built.frosts = Math.max(0, Math.round(b.frosts));
     }
     // a car park from before roads were laid gets the one it would have had (now that everything stands that it has to keep off)
     for (const b of this.buildings) if (b.kind === 'parking' && !b.drive) b.drive = this.driveTo(b.x, b.z, b.id);
@@ -5050,6 +5204,7 @@ export class Resort {
     if (WALK_ACROSS.includes(Number(saved.walkAcross))) this.rules.walkAcross = Number(saved.walkAcross);
     if (OPEN_AT.includes(Number(saved.openAt))) this.rules.openAt = Number(saved.openAt);
     if (GUNS_TO.includes(Number(saved.gunsTo))) this.rules.gunsTo = Number(saved.gunsTo);
+    if (saved.depot !== undefined && DEPOT_AT.includes(Number(saved.depot))) this.rules.depot = Number(saved.depot);
     if (saved.lightDays === 'busy') this.rules.lightDays = 'busy';
     if (saved.houses === 'always') this.rules.houses = 'always';
     if (saved.quiet === 'set') this.rules.quiet = 'set';

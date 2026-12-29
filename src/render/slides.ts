@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { tune } from './tune';
 import { World } from '../gen/terrain';
 import type { AvPath } from '../sim/avalanche';
 import { applyWorldLighting } from './lighting';
@@ -215,6 +216,11 @@ export function createSlides(world: World): Slides {
         blocks.instanceMatrix.needsUpdate = true;
         heaps.splice(k, 1);
       }
+      // (a block not in a heap has no size: only those up to the last one in use are sent, and none while no heap lies)
+      let top = 0;
+      for (const h of heaps) top = Math.max(top, h.first + h.count);
+      blocks.count = tune.unseen ? Math.max(1, top) : BLOCKS;
+      blocks.visible = !tune.unseen || top > 0;
     },
   };
 }

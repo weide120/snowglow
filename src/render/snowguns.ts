@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { sendInstances } from './tune';
 import { instanceColor, mix, normalView, vec3, vec4 } from 'three/tsl';
 import { World } from '../gen/terrain';
 import { RUN_STEP, Run } from '../sim/resort';
@@ -226,7 +227,7 @@ export function createSnowguns(world: World, material: THREE.Material): Snowguns
       }
       spray.count = n;
       spray.visible = n > 0;
-      spray.instanceMatrix.needsUpdate = true;
+      sendInstances(spray);
       col.needsUpdate = true;
     },
   };

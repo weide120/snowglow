@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { BUILDING_TYPES } from '../sim/resort';
 import { BEAM, FRAME, GLASS, ROOF, SNOW, STONE, TIMBER, addChalet, gableRoof, roofOpts, solarPanels, windowAt } from './buildings';
 import { BENCH, DECK, STEEL, flag, terrace } from './lodgeParts';
+import { LOT_SLOTS } from '../gen/carPark';
 import { MeshBuilder, RGB, SURF, rgb, scaleRgb } from './meshBuilder';
 import { addSnowcat } from './snowcats';
 
@@ -1023,49 +1024,20 @@ export function addParking(b: MeshBuilder, rnd: () => number): void {
   // the lot, ploughed: a skin of snow at most
   b.surf = SURF.concrete;
   b.box([-hx, -3, -hz], [hx, 0.1, hz], scaleRgb(tarmac, 0.8), tarmac, 0.12);
-  // the bank the plough has pushed up on three sides
-  b.forceSnow = 2;
-  // (no higher than a snow volume sinks when it thaws, so that nothing of it is left in summer)
-  b.box([-hx - 1.6, -1, -hz - 1.6], [hx + 1.6, 0.82, -hz], scaleRgb(SNOW, 0.86), SNOW);
-  for (const s of [-1, 1]) b.box([s > 0 ? hx : -hx - 1.6, -1, -hz], [s > 0 ? hx + 1.6 : -hx, 0.72, hz * 0.55], scaleRgb(SNOW, 0.86), SNOW);
-  b.forceSnow = null;
-  // cars in three rows, with gaps where someone has left
+  // (the bank the plough has pushed up round it is drawn with its road, which it leaves a gap for)
+  // the places, marked out; the cars in them are real visitors' and are drawn with the traffic
   b.surf = SURF.plain;
-  const paint = ['#b3382e', '#2f5d8a', '#d9d9d4', '#3a3d42', '#8a8f96', '#2f6b4f', '#c9a23a', '#6b2f3a', '#f0efe9', '#1f2a36'].map(rgb);
-  const glass = rgb('#1c2530');
-  const car = (x: number, z: number, turn: boolean): void => {
-    const c = paint[Math.floor(rnd() * paint.length)];
-    const long = 2.05 + rnd() * 0.25;
-    const tall = rnd() < 0.3 ? 0.35 : 0;
-    const w = 0.88;
-    const bx = turn ? long : w;
-    const bz = turn ? w : long;
-    b.box([x - bx, 0.3, z - bz], [x + bx, 0.92 + tall * 0.3, z + bz], c, c, 0.2);
-    b.box([x - bx * (turn ? 0.55 : 0.92), 0.92 + tall * 0.3, z - bz * (turn ? 0.92 : 0.55)], [x + bx * (turn ? 0.45 : 0.92), 1.48 + tall, z + bz * (turn ? 0.92 : 0.45)], glass, c, 0.75);
-  };
-  for (const row of [-10.4, -0.6, 9.2]) {
-    for (let x = -hx + 2.4; x < hx - 2; x += 2.65) {
-      // the middle row is two deep; the lane by the hut stays clear
-      if (row > 5 && x > 7) continue;
-      if (rnd() < 0.2) continue;
-      car(x, row, false);
-      if (row === -0.6 && rnd() < 0.8) car(x, row - 4.6, false);
-    }
+  const line = rgb('#c9ccd0');
+  for (const p of LOT_SLOTS) {
+    for (const x of [p.x - 1.31, p.x + 1.31]) b.quad([x - 0.05, 0.115, p.z - 2.15], [x + 0.05, 0.115, p.z - 2.15], [x + 0.05, 0.115, p.z + 2.15], [x - 0.05, 0.115, p.z + 2.15], line, [0, 1, 0]);
   }
-  // the ski bus at its stop, by the front edge
-  const bus = rgb('#e6b422');
-  b.box([9, 0.45, 10.4], [19.6, 3.05, 13], bus, scaleRgb(bus, 0.9), 0.5);
-  b.box([9.2, 1.5, 10.36], [19.4, 2.5, 10.4], glass);
-  b.box([9.2, 1.5, 13], [19.4, 2.5, 13.04], glass);
-  // ticket hut with a pitched roof, and the barrier beside it
+  // ticket hut with a pitched roof
   const timber = TIMBER[Math.floor(rnd() * TIMBER.length)];
   b.surf = SURF.boards;
   b.box([-3.4, 0.1, 11], [0.2, 2.6, 14.2], timber);
   b.surf = SURF.plain;
   b.box([-3.9, 2.6, 10.5], [0.7, 2.85, 14.7], scaleRgb(ROOF[1], 0.85), ROOF[1], 1);
   b.box([-2.6, 1.2, 10.94], [-0.6, 2.1, 11], rgb('#f6d98a'), rgb('#f6d98a'), 0, 0.9);
-  b.box([1.2, 0.1, 12.2], [1.5, 1.2, 12.5], rgb('#d9d9d4'));
-  b.box([1.5, 1.0, 12.28], [6.4, 1.14, 12.42], rgb('#c8372d'));
   // the blue sign on its post
   b.box([-6.2, 0.1, 13.2], [-6.05, 3.6, 13.35], rgb('#8a8f96'));
   b.box([-6.9, 2.6, 13.16], [-5.35, 4.1, 13.2], rgb('#1f5fae'), rgb('#1f5fae'), 0, 0.15);
@@ -1074,7 +1046,7 @@ export function addParking(b: MeshBuilder, rnd: () => number): void {
   b.box([-6.5, 3.2, 13.12], [-5.8, 3.42, 13.17], rgb('#f4f4f0'));
   b.box([-5.95, 3.2, 13.12], [-5.75, 3.85, 13.17], rgb('#f4f4f0'));
   // lamps at the corners and down the middle
-  for (const [x, z] of [[-hx + 1, -hz + 1], [hx - 1, -hz + 1], [-hx + 1, hz - 1], [hx - 1, hz - 1], [0, -5.4], [0, 5]] as [number, number][]) {
+  for (const [x, z] of [[-hx + 1, -hz + 1], [hx - 1, -hz + 1], [-hx + 1, hz - 1], [hx - 1, hz - 1], [-7, -0.75], [7, -0.75]] as [number, number][]) {
     b.box([x - 0.1, 0.1, z - 0.1], [x + 0.1, 6.2, z + 0.1], rgb('#5c6066'));
     b.box([x - 0.55, 6.2, z - 0.3], [x + 0.55, 6.4, z + 0.3], rgb('#5c6066'), rgb('#5c6066'), 0.6);
     b.box([x - 0.45, 6.12, z - 0.22], [x + 0.45, 6.2, z + 0.22], rgb('#ffe2a6'), rgb('#ffe2a6'), 0, 1);

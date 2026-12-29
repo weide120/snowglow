@@ -316,8 +316,8 @@ console.log('\n— a winter, a summer and the start of the next winter with all 
   if (ids.bridge) say(net(s, ids.bridge.id) !== 0, `the bridge so far: ${money(net(s, ids.bridge.id))} after wages and upkeep (${s.economy.visits.get(ids.bridge.id)?.n ?? 0} walked out on it on the last day)`);
   if (ids.reservoir) say(sum(summer, 'fun') > 0, `the reservoir as a bathing pond, with the bridge: "things to do" took ${money(sum(summer, 'fun'))} in the summer`);
   play(s, 6);
-  const depotNews = news.find((t) => /snow depot/i.test(t));
-  say(!!depotNews, `winter 2: ${depotNews ?? 'nothing was said of the snow depot'}`);
+  const depotNews = news.find((t) => /heap is spread/i.test(t));
+  say(!!depotNews, `by winter 2: ${depotNews ?? 'nothing was said of the snow depot'}`);
   const rebuilt = news.find((t) => /built again/.test(t));
   if (igloo) say(!!rebuilt || !!igloo.melted, rebuilt ? `and: ${rebuilt}` : 'the igloo village waits for snow and frost');
   for (const kind of ['tickets', 'meeting', 'staff', 'supply', 'reservoir', 'depot', 'chapel'] as BuildingKind[]) {

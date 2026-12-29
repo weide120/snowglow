@@ -29,6 +29,7 @@ import {
 import { World } from '../gen/terrain';
 import { lakeMap } from './lake';
 import { applyWorldLighting } from './lighting';
+import { villageLight } from './villageLight';
 import { noiseTexture } from './noiseTex';
 import { N, U } from './shared';
 import { TerrainTextures } from './terrain';
@@ -144,6 +145,8 @@ export function createGrass(world: World, tex: TerrainTextures, o: GrassOptions)
   const mask: N = texture(tex.mask, uvw).level(float(0));
   const pisteS: N = texture(tex.piste, uvw).level(float(0));
   const pavedS: N = texture(tex.paved, uvw).level(float(0));
+  const village = villageLight(world);
+  const laneS: N = texture(village.tex, wxz.sub(vec2(village.x0, village.z0)).div(village.span)).level(float(0)).g;
   const patch: N = texture(noiseTexture, wxz.div(140)).level(float(0));
 
   const dist: N = length(wxz.sub(cameraPosition.xz));
@@ -160,6 +163,8 @@ export function createGrass(world: World, tex: TerrainTextures, o: GrassOptions)
     .mul(step(mask.r.mul(0.93), r5))
     // nothing grows through tarmac or a floor
     .mul(float(1).sub(step(0.8, pavedS.r)))
+    // nor where the village walks
+    .mul(float(1).sub(step(0.35, laneS)))
     // none under the lake or on its shingle: only by its own water, the valley floor elsewhere may well lie lower
     .mul(float(1).sub(inLake.mul(float(1).sub(step(world.lake.level + 0.75, ground)))))
     .mul(float(1).sub(smoothstep(R * 0.72, R * 0.98, dist)))

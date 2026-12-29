@@ -288,7 +288,7 @@ export function addFerrata(b: MeshBuilder, _rnd: () => number): void {
   flag(b, 6.8, -1.0, BRIGHT[3]);
 }
 
-/** A zip line: a steel tower with a roofed platform and stairs, two wires running out and down from it, someone on their way. */
+/** A zip line: a steel tower with a roofed platform and stairs, and two wires running out and down from it. (Who rides them is drawn where they are: see rides.ts.) */
 export function addZip(b: MeshBuilder, _rnd: () => number): void {
   const steel = rgb('#59636d');
   // the tower
@@ -321,12 +321,6 @@ export function addZip(b: MeshBuilder, _rnd: () => number): void {
     b.beam([s * 1.2, 9.2, 2.2], [s * 1.2, 9.4, -1.5], 0.03, RAIL);
     b.beam([s * 1.2, 9.4, -1.5], [s * 2.6, -0.4, -7.5], 0.03, RAIL);
   }
-  // someone on the platform, clipped on and waiting to go
-  b.surf = SURF.plain;
-  b.box([0.95, 6.75, 0.7], [1.4, 7.55, 1.05], DARK);
-  b.box([0.92, 7.55, 0.66], [1.43, 8.3, 1.1], BRIGHT[1], BRIGHT[1]);
-  b.box([1.02, 8.3, 0.74], [1.33, 8.6, 1.04], BRIGHT[2]);
-  b.beam([1.18, 8.2, 0.9], [1.2, 9.15, 2.1], 0.014, ROPE);
   // ticket hut at the foot, a board, flags
   hut(b, 5.4, -2.6, 3.2, 2.8, 2.3, -0.5, TIMBER[1], ROOF[2]);
   board(b, 5.6, 2.6, -0.9, 2.2, rgb('#24303a'));

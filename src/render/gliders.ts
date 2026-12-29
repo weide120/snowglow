@@ -4,16 +4,17 @@ import { Building } from '../sim/resort';
 import { MeshBuilder, RGB, SURF, rgb, scaleRgb } from './meshBuilder';
 
 /**
- * Paragliders over the valley: from each launch that is open a few wings take off, work their
- * way out from the mountain in wide turns and come down toward the village. They fly on days
- * fit for it; on others the sky stays empty and the wings lie rolled up by the pilots' hut.
+ * Paragliders over the valley: from a launch a wing takes off for each passenger who has come to
+ * fly, works its way out from the mountain in wide turns and comes down toward the village. They
+ * fly on days fit for it; with nobody to take up, or in bad air, the sky stays empty and the wings
+ * lie rolled up by the pilots' hut.
  */
 export interface Gliders {
   group: THREE.Group;
   /** the launches that stand open */
   sync(launches: Building[]): void;
-  /** `flying`: the day is fit for it. `dt` in game seconds as they are shown. */
-  update(dt: number, flying: boolean): void;
+  /** `flying`: the day is fit for it. `dt` in game seconds as they are shown. `visited`: how many have come to a launch to fly so far today, by its number. */
+  update(dt: number, flying: boolean, visited: (id: number) => number): void;
   /** wings in the air now */
   readonly aloft: number;
 }
@@ -72,6 +73,8 @@ function buildWing(a: RGB, b2: RGB): THREE.BufferGeometry {
 }
 
 interface Flight {
+  /** the launch it flies from */
+  id: number;
   mesh: THREE.Mesh;
   from: { x: number; y: number; z: number; rot: number };
   /** seconds into the flight; negative while waiting on the ramp */
@@ -88,6 +91,11 @@ export function createGliders(world: World, material: THREE.Material): Gliders {
   const group = new THREE.Group();
   const geos = WINGS.map(([a, b]) => buildWing(rgb(a), rgb(b)));
   let flights: Flight[] = [];
+  /** flights owed to each launch, and how many passengers it had had at the last look */
+  const owed = new Map<number, number>();
+  const counted = new Map<number, number>();
+  const seen = new Map<number, number>();
+  let stamp = 0;
   let key = '';
   let n = 0;
   let aloft = 0;
@@ -113,25 +121,37 @@ export function createGliders(world: World, material: THREE.Material): Gliders {
           mesh.frustumCulled = false;
           mesh.visible = false;
           group.add(mesh);
-          flights.push({ mesh, from: { x: b.x, y: b.y, z: b.z, rot: b.rot }, t: -(20 + i * 130 + ((b.id * 37 + i * 61) % 90)), span: 420 + ((b.id * 53 + i * 97) % 160), turn: i % 2 ? 1 : -1, r: 70 + ((b.id * 29 + i * 43) % 60), phase: i * 2.1 });
+          flights.push({ id: b.id, mesh, from: { x: b.x, y: b.y, z: b.z, rot: b.rot }, t: -(20 + i * 130 + ((b.id * 37 + i * 61) % 90)), span: 420 + ((b.id * 53 + i * 97) % 160), turn: i % 2 ? 1 : -1, r: 70 + ((b.id * 29 + i * 43) % 60), phase: i * 2.1 });
         }
       }
     },
-    update(dt, flying) {
+    update(dt, flying, visited) {
       aloft = 0;
+      // a flight is owed for each passenger who has come since the last look
       for (const f of flights) {
-        // nobody takes off into bad air; those up come down as they were going to
-        if (f.t < 0 && !flying) {
-          f.mesh.visible = false;
-          continue;
-        }
-        f.t += dt;
+        if (seen.get(f.id) === stamp) continue;
+        seen.set(f.id, stamp);
+        const n = visited(f.id);
+        const was = counted.get(f.id);
+        if (was !== undefined && n > was) owed.set(f.id, Math.min(6, (owed.get(f.id) ?? 0) + n - was));
+        counted.set(f.id, n);
+      }
+      stamp++;
+      for (const f of flights) {
         if (f.t < 0) {
-          f.mesh.visible = false;
-          continue;
+          // on the ramp: off with the next passenger, and never into bad air
+          const due = owed.get(f.id) ?? 0;
+          if (!flying || due <= 0 || dt <= 0) {
+            f.mesh.visible = false;
+            continue;
+          }
+          owed.set(f.id, due - 1);
+          f.t = 0;
         }
+        // (those up come down as they were going to)
+        f.t += dt;
         if (f.t > f.span) {
-          f.t = -(60 + ((f.span * 7) % 140));
+          f.t = -1;
           f.mesh.visible = false;
           continue;
         }

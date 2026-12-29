@@ -1,14 +1,15 @@
 import * as THREE from 'three/webgpu';
 import { HOUSE_SCALE } from '../gen/houses';
-import { MeshBuilder, RGB, SURF, rgb, scaleRgb } from './meshBuilder';
+import { MeshBuilder, RGB, SURF, V3, rgb, scaleRgb } from './meshBuilder';
+import { icicles, snowQuilt } from './roofSnow';
 
 /** Buildings are drawn larger than life, in step with the trees. */
 export const BUILDING_SCALE = HOUSE_SCALE;
 
-const PLASTER = [rgb('#ece6d8'), rgb('#e3d9c6'), rgb('#f1ede4')];
-export const STONE = rgb('#a29b91');
-export const TIMBER = [rgb('#6a4631'), rgb('#855838'), rgb('#a8733f'), rgb('#5a3b2b')];
-export const ROOF = [rgb('#4a4441'), rgb('#5c3a30'), rgb('#3f4347')];
+const PLASTER = [rgb('#f2e8d3'), rgb('#ecdcbc'), rgb('#f5eedf')];
+export const STONE = rgb('#aba092');
+export const TIMBER = [rgb('#80502f'), rgb('#9c6236'), rgb('#b97c40'), rgb('#6b4229')];
+export const ROOF = [rgb('#51443d'), rgb('#6a3f30'), rgb('#454648')];
 const SHUTTER = [rgb('#3e7a4a'), rgb('#b23a2e'), rgb('#2f5f8a'), rgb('#c79a3a')];
 export const GLASS = rgb('#2c4257');
 export const SNOW = rgb('#f5f8fc');
@@ -82,9 +83,6 @@ export function gableRoof(b: MeshBuilder, w: number, d: number, wallTop: number,
     b.surf = SURF.plain;
     b.box([L - 0.08, -thick - 0.14, -(d / 2 + gable)], [L + 0.1, 0.04, d / 2 + gable], BEAM);
     for (const s of [-1, 1]) b.box([-0.05, -thick - 0.1, s * (d / 2 + gable) - 0.07], [L, 0.06, s * (d / 2 + gable) + 0.07], BEAM);
-    b.forceSnow = 2;
-    b.box([-0.05, 0, -(d / 2 + gable) + 0.12], [L - 0.1, 0.5, d / 2 + gable - 0.12], scaleRgb(SNOW, 0.86), SNOW);
-    b.forceSnow = null;
     if (roofOpts.solar && L > 3.0 && d > 2.4) {
       // (a chimney keeps its place: the panels go round it)
       const av = roofOpts.avoid;
@@ -94,6 +92,15 @@ export function gableRoof(b: MeshBuilder, w: number, d: number, wallTop: number,
       solarPanels(b, 0.5, L - 0.45, -d / 2 + 0.15, d / 2 - 0.15, 0.6, false, av ? (x, z) => Math.abs(x - cx) < 1.5 && Math.abs(z - cz) < 1.15 : undefined);
     }
     b.pop();
+  }
+  // the winter's snow on both slopes, hanging a hand's breadth over the eaves, and icicles below it
+  for (const s of [-1, 1]) {
+    const x = s * (L + 0.1) * Math.cos(pitch);
+    const y = ridge + 0.14 - (L + 0.1) * Math.sin(pitch);
+    const z = d / 2 + gable - 0.04;
+    snowQuilt(b, [[x, y, -z], [x, y, z], [0, ridge + 0.14, z], [0, ridge + 0.14, -z]], [s * Math.sin(pitch), Math.cos(pitch), 0], [true, true, false, true], roofOpts.solar ? 0.42 : undefined);
+    const e: V3 = [s * (L * Math.cos(pitch) - 0.12), ridge + 0.14 - L * Math.sin(pitch) - 0.4, 0];
+    icicles(b, [e[0], e[1], -z + 0.3], [e[0], e[1], z - 0.3], w * 3 + s + d);
   }
   // ridge cap
   b.surf = SURF.plain;

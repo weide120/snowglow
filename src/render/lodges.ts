@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { tune } from './tune';
 import { mulberry32 } from '../core/rng';
 import { ExtraId } from '../sim/extras';
 import { BUILDING_TYPES, Building, BuildingKind, BuildingPlan } from '../sim/resort';
@@ -310,7 +311,8 @@ export function createLodges(material: THREE.Material): Lodges {
           mesh = new THREE.Mesh(want, material);
           mesh.castShadow = true;
           mesh.receiveShadow = true;
-          mesh.frustumCulled = false;
+          // (each model has its own ball round it: out of the picture it is not drawn, out of the sun's picture not into that)
+          mesh.frustumCulled = tune.unseen;
           views.set(b.id, mesh);
           group.add(mesh);
         }

@@ -33,6 +33,8 @@ export interface DayWeather {
   swing: number;
   /** part of a named spell of weather */
   spell?: SpellKind;
+  /** the kind of day the dice gave, where one of an autumn's certain fronts took the day over: the days after it follow from this one */
+  drawn?: Regime;
 }
 
 /**
@@ -132,6 +134,21 @@ export interface WeatherSave {
   quality: number;
   year: number;
   winter: boolean;
+  /** autumn: how much of the coming winter's base has fallen so far at each altitude (older saves have none: what the calendar had released counts as fallen) */
+  laid?: number[];
+}
+
+/**
+ * One of an autumn's certain fronts: the day of the autumn it comes on (0 is the first), the hours
+ * it falls between (`to` may run past midnight), how hard, and how far above the village its
+ * rain turns to snow, m.
+ */
+export interface AutumnFront {
+  day: number;
+  from: number;
+  to: number;
+  precip: number;
+  line: number;
 }
 
 const BAND = 100;
@@ -141,6 +158,10 @@ const BANDS = 26;
 export const LAPSE = 0.0065;
 /** cm of snow an hour at full intensity in the valley; more falls higher up */
 const SNOW_RATE = 2.4;
+/** Autumn: cm an hour, at full intensity in the valley, at which a snowfall lays what the coming winter's base owes by then. */
+const AUTUMN_PACE = 5;
+/** Autumn: the share of a snowfall's own measure that lies where the winter's base owes nothing more. */
+const AUTUMN_OWN = 0.35;
 
 type Row = [Regime, number][];
 const NEXT_WINTER: Record<Regime, Row> = {
@@ -190,7 +211,7 @@ const coldDay = (d: number) => {
  * A day of spring or autumn stands for two weeks of the year where a winter's day stands for one:
  * that much more melts on it, and that much more falls.
  */
-const standFactor = (d: number) => {
+export const standFactor = (d: number) => {
   const p = yearPart(d);
   return p === 'spring' || p === 'autumn' ? 2.2 : 1;
 };
@@ -329,6 +350,57 @@ export class Weather {
     return list;
   }
 
+  /**
+   * How early a winter sets in: the share of an autumn by which its first snow runs ahead of the
+   * usual, or (below zero) behind it. In an early year the valley is white in mid-November, in a
+   * late one it stays green until the last days.
+   */
+  onset(year: number): number {
+    return (mulberry32(this.seed * 733 + year * 97 + 3)() - 0.3) * 0.2;
+  }
+
+  private frontCache = new Map<number, AutumnFront[]>();
+  /**
+   * The fronts every autumn has for certain, by the year the autumn lies in: the first snow on the
+   * tops, a second that brings it half-way down, and the one that reaches the village. In a year
+   * whose winter sets in early (about two in three) that one comes on the evening before the
+   * autumn's last day, which then dawns white, and another closes the autumn; in a late year the
+   * valley stays green until the last evening. The last always falls on into the small hours of
+   * winter's first day. On which days the first two come, at what hour, how hard and how low differ
+   * from year to year. All come in from the afternoon on, so that a walker's day is not lost to
+   * them. The autumn's snow lies only where and while they (or any other snowfall) bring it:
+   * see `step`.
+   */
+  autumnFronts(year = this.clock.year): AutumnFront[] {
+    let list = this.frontCache.get(year);
+    if (list) return list;
+    const rnd = mulberry32(this.seed * 859 + year * 61 + 17);
+    const span = (a: number, b: number) => a + (b - a) * rnd();
+    const onset = this.onset(year + 1);
+    const early = onset > 0;
+    // an early winter's snow comes lower sooner
+    const lower = onset * 1500;
+    const last = AUTUMN_DAYS - 1;
+    const at = (day: number, line: number): AutumnFront => {
+      const from = span(13, 19.5);
+      return { day, from, to: from + span(7, 12), precip: span(0.3, 0.55), line };
+    };
+    /** one that reaches the village, and falls past midnight */
+    const low = (day: number): AutumnFront => {
+      const from = span(14.5, 19.5);
+      return { day, from, to: Math.min(30, Math.max(from + span(8, 13), span(26, 30))), precip: span(0.4, 0.7), line: -200 };
+    };
+    // the days left for the first two: before the one that reaches the village
+    const free = early ? last - 1 : last;
+    const first = Math.floor(rnd() * (free - 1));
+    const second = Math.min(free - 1, Math.max(first + 1, free - 2 + Math.floor(rnd() * 2)));
+    list = [at(first, span(900, 1250) - lower), at(second, span(350, 700) - lower)];
+    if (early) list.push(low(last - 1));
+    list.push(low(last));
+    this.frontCache.set(year, list);
+    return list;
+  }
+
   /** The weather of a given day of the calendar (1 is the first). Days are drawn in order, so the future is settled. */
   day(d: number): DayWeather {
     const want = Math.max(1, Math.floor(d));
@@ -348,7 +420,7 @@ export class Weather {
     let regime: Regime = 'fair';
     if (prev) {
       // a regime that does not belong to the season hands over to an ordinary day
-      const table = (winter ? NEXT_WINTER : NEXT_SUMMER)[prev.regime];
+      const table = (winter ? NEXT_WINTER : NEXT_SUMMER)[prev.drawn ?? prev.regime];
       let r = rnd();
       regime = table[table.length - 1][0];
       for (const [name, p] of table) {
@@ -506,6 +578,22 @@ export class Weather {
       else if (kind === 'cold') anomaly -= 2;
       else if (kind === 'snowy' && precip > 0) precip = Math.min(1, precip * 1.2);
     }
+    // an autumn's certain fronts take their day over in the same way (with dice of their own, so
+    // that every other day of the calendar is what it would have been)
+    const sure = doy >= AUTUMN_FIRST ? this.autumnFronts(year).find((f) => f.day === doy - AUTUMN_FIRST) : undefined;
+    /** the day's mean in the village with which the rain turns to snow at the front's height while it falls (evening and night run about 0.7 degrees under the mean) */
+    let frontTemp: number | undefined;
+    const drawn = regime;
+    if (sure) {
+      regime = 'snow';
+      cloud = 1;
+      swing = 1.5;
+      precip = sure.precip;
+      from = sure.from;
+      to = sure.to;
+      windShare = WIND_SHARE.snow;
+      frontTemp = 1.5 + sure.line * LAPSE;
+    }
     // the day's gusts: its place on the mountain's own curve
     const [p0, p1] = windShare;
     wind = this.gustScale * Math.pow(-Math.log(1 - span(p0, p1)), 1 / this.gustShape);
@@ -513,7 +601,9 @@ export class Weather {
     // the year's own curve, read off for the day of the real year this day stands for
     const base = climate(realDay(d)) + this.warmth(realDay(d));
     if (!winter) wind *= 0.7;
-    return { day: d, regime, cloud, precip, from, to, wind, temp: base + anomaly, swing, ...(spell ? { spell: spell.kind } : {}) };
+    // (a front is never much milder than its time of year)
+    const temp = frontTemp === undefined ? base + anomaly : Math.min(base + 1.5, frontTemp);
+    return { day: d, regime, cloud, precip, from, to, wind, temp, swing, ...(spell ? { spell: spell.kind } : {}), ...(sure ? { drawn } : {}) };
   }
 
   /** How much warmer than the usual village the place is on a day of the real year: its winter figure in late January, its summer figure in late July, gliding between. */
@@ -715,13 +805,15 @@ export class Weather {
     if (c.day < this.seenDay || c.day > this.seenDay + 1) this.settle();
     this.seenDay = c.day;
     if (c.year !== this.year) this.newWinter();
-    if (c.part === 'autumn') this.layBase();
+    const autumn = c.part === 'autumn';
+    if (autumn) this.newAutumn();
+    const next = autumn ? this.qualityOf(c.year + 1) : 0;
     let left = Math.min(hours, 48);
     const hour = c.hour;
     const daylight = clamp(Math.sin(((hour - 7) / 10) * Math.PI), 0, 1);
     const sun = (1 - this.cloud) * daylight;
     const stand = standFactor(c.day);
-    const high = highSun(c.day);
+    const sunHigh = highSun(c.day);
     while (left > 1e-6) {
       const dt = Math.min(0.5, left);
       left -= dt;
@@ -730,9 +822,23 @@ export class Weather {
         const T = this.tempAt(alt);
         if (this.precip > 0.02) {
           if (T < 0.8) {
-            const fall = this.precip * SNOW_RATE * this.fall * (1 + 0.4 * clamp((alt - this.valley) / 1500, 0, 1)) * dt * stand;
+            const high = 1 + 0.4 * clamp((alt - this.valley) / 1500, 0, 1);
+            let fall = this.precip * SNOW_RATE * this.fall * high * dt * stand;
+            let fresh = fall;
+            if (autumn) {
+              // the coming winter's base comes down with the autumn's snowfalls: where it snows,
+              // what the calendar has released for that altitude and has not fallen yet. Where
+              // nothing is owed, a snowfall leaves a share of its own measure.
+              const owed = Math.max(0, this.autumnBase(alt, next) - this.laid[i]);
+              const pay = Math.min(owed, this.precip * AUTUMN_PACE * high * dt * stand);
+              const own = fall * AUTUMN_OWN;
+              fall = Math.max(pay, own);
+              this.laid[i] += Math.min(fall, owed);
+              // (a base packs as it comes: less of it is counted as fresh snow, and so less settles away)
+              fresh = pay > own ? pay * 0.3 : own;
+            }
             this.depth[i] += fall;
-            this.fresh[i] += fall;
+            this.fresh[i] += fresh;
           } else {
             // rain eats snow, and fastest where it is warm
             const loss = this.precip * this.fall * (0.7 + 0.12 * T) * dt * stand;
@@ -741,7 +847,7 @@ export class Weather {
           }
         }
         if (T > 0) {
-          const melt = T * 0.085 * (1 + 0.9 * sun) * dt * stand * (1 + high);
+          const melt = T * 0.085 * (1 + 0.9 * sun) * dt * stand * (1 + sunHigh);
           this.depth[i] = Math.max(0, this.depth[i] - melt);
           this.fresh[i] = Math.max(0, this.fresh[i] - melt * 1.5);
         }
@@ -774,33 +880,25 @@ export class Weather {
   }
 
   /**
-   * How much of the coming winter's base has come by now, in autumn: the first snow lies on the tops
-   * at the end of September, the line comes down through October and November, and the valley
-   * whitens in the last weeks before December.
+   * How much of the coming winter's base the calendar has released by now, in autumn: for the tops
+   * from the end of September, lower and lower through October and November, for the valley in
+   * the last weeks before December; a little sooner or later as the year's winter sets in early
+   * or late. It lies only once a snowfall has brought it (see `step`).
    */
-  private autumnBase(alt: number): number {
+  private autumnBase(alt: number, quality = this.qualityOf(this.clock.year + 1)): number {
     const c = this.clock;
-    const p = clamp((c.dayOfYear - AUTUMN_FIRST + c.hour / 24) / AUTUMN_DAYS, 0, 1);
+    const p = clamp((c.dayOfYear - AUTUMN_FIRST + c.hour / 24) / AUTUMN_DAYS + this.onset(c.year + 1), 0, 1);
     const h = clamp((alt - this.valley) / 1500, 0, 1);
     const from = 0.72 * (1 - h);
-    return this.baseAt(alt, this.qualityOf(c.year + 1)) * Math.pow(clamp((p - from) / (1 - from), 0, 1), 1.3);
+    return this.baseAt(alt, quality) * Math.pow(clamp((p - from) / (1 - from), 0, 1), 1.3);
   }
 
-  /** Autumn: the coming winter's base is laid as the weeks go by (and the weather does with it what it does with any snow). */
-  private layBase(): void {
+  /** Autumn: what has fallen of the coming winter's base is counted per altitude, from nothing each year. */
+  private newAutumn(): void {
     const next = this.clock.year + 1;
-    if (this.laidFor !== next) {
-      this.laidFor = next;
-      this.laid.fill(0);
-    }
-    for (let i = 0; i < BANDS; i++) {
-      const target = this.autumnBase(this.band0 + i * BAND);
-      const more = target - this.laid[i];
-      if (more <= 0) continue;
-      this.depth[i] += more;
-      this.fresh[i] += more * 0.3;
-      this.laid[i] = target;
-    }
+    if (this.laidFor === next) return;
+    this.laidFor = next;
+    this.laid.fill(0);
   }
 
   /** The first morning of a winter: it begins with its base at the least, whatever the autumn's thaws took. */
@@ -881,7 +979,7 @@ export class Weather {
   }
 
   serialize(): WeatherSave {
-    return { depth: Array.from(this.depth, (v) => Math.round(v * 10) / 10), fresh: Array.from(this.fresh, (v) => Math.round(v * 10) / 10), quality: this.quality, year: this.year, winter: this.clock.winter };
+    return { depth: Array.from(this.depth, (v) => Math.round(v * 10) / 10), fresh: Array.from(this.fresh, (v) => Math.round(v * 10) / 10), quality: this.quality, year: this.year, winter: this.clock.winter, ...(this.clock.part === 'autumn' && this.laidFor === this.clock.year + 1 ? { laid: Array.from(this.laid, (v) => Math.round(v * 10) / 10) } : {}) };
   }
 
   restore(s: WeatherSave | undefined): void {
@@ -895,11 +993,12 @@ export class Weather {
     this.quality = s.quality;
     this.year = this.clock.year;
     this.seenDay = this.clock.day;
-    // (what the autumn has laid so far is in the snow that was saved)
+    // (what the autumn has brought so far is in the snow that was saved; how much of the base that was, an older save does not say)
     this.laidFor = 0;
     if (this.clock.part === 'autumn') {
       this.laidFor = this.clock.year + 1;
-      for (let i = 0; i < BANDS; i++) this.laid[i] = this.autumnBase(this.band0 + i * BAND);
+      if (s.laid?.length === BANDS) this.laid.set(s.laid);
+      else for (let i = 0; i < BANDS; i++) this.laid[i] = this.autumnBase(this.band0 + i * BAND);
     }
     this.sample();
   }

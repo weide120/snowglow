@@ -21,11 +21,11 @@ export const enum Motive {
   Home,
 }
 
-export type AimKind = 'run' | 'trail' | 'eat' | 'village' | 'view' | 'home';
+export type AimKind = 'run' | 'trail' | 'eat' | 'village' | 'view' | 'fun' | 'home';
 
 /** Somewhere people set out for. */
 export interface Aim {
-  /** 'run:12', 'eat:31', 'village', 'view:7:40', 'home' */
+  /** 'run:12', 'eat:31', 'village', 'view:7:40', 'see:44', 'home' */
   key: string;
   kind: AimKind;
   name: string;

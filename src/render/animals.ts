@@ -1,107 +1,35 @@
 import * as THREE from 'three/webgpu';
-import { Fn, attribute, positionLocal, sin, time, vec3 } from 'three/tsl';
+import { sendInstances } from './tune';
+import { Fn, attribute, positionLocal, sin, smoothstep, time, vec3 } from 'three/tsl';
 import { mulberry32 } from '../core/rng';
+import { roadwayOf } from '../gen/roadway';
 import { Scatter } from '../gen/scatter';
 import { World } from '../gen/terrain';
+import { CHAMOIS_JOINTS, COW_JOINTS, Joints, buildChamois, buildCow, buildEagle, createBeastMaterial } from './beasts';
+import { CHAMOIS, COW, Herd, Someone, createHerds, makeHerd, openGround } from './herds';
 import { applyWorldLighting } from './lighting';
-import { MeshBuilder, rgb, scaleRgb } from './meshBuilder';
 import { N } from './shared';
+import { createPrints } from './tracks';
 
-const ANIMAL_SCALE = 1.7;
-
-/** Chamois: stocky mountain goat-antelope with short hooked horns. Faces +z. */
-function buildChamois(): THREE.BufferGeometry {
-  const b = new MeshBuilder();
-  const coat = rgb('#5b4334');
-  const dark = rgb('#2c221c');
-  const pale = rgb('#d9c8ad');
-  const M = () => new THREE.Matrix4();
-  // body, deeper at the chest
-  b.box([-0.2, 0.62, -0.55], [0.2, 1.02, 0.1], coat, scaleRgb(coat, 0.8));
-  b.box([-0.22, 0.6, 0.05], [0.22, 1.08, 0.55], coat, scaleRgb(coat, 0.8));
-  b.box([-0.06, 0.92, -0.62], [0.06, 1.02, -0.52], pale);
-  // legs
-  for (const [x, z] of [[-0.14, 0.42], [0.14, 0.42], [-0.13, -0.45], [0.13, -0.45]]) {
-    b.box([x - 0.055, 0, z - 0.055], [x + 0.055, 0.66, z + 0.055], dark);
-  }
-  // neck and head
-  b.push(M().makeTranslation(0, 0.98, 0.5).multiply(M().makeRotationX(-0.75)));
-  b.box([-0.11, 0, -0.1], [0.11, 0.5, 0.12], coat);
-  b.pop();
-  b.box([-0.1, 1.3, 0.62], [0.1, 1.52, 0.98], coat, dark);
-  b.box([-0.07, 1.3, 0.94], [0.07, 1.42, 1.08], pale);
-  for (const s of [-1, 1]) {
-    b.box([s * 0.07 - 0.02, 1.5, 0.72], [s * 0.07 + 0.02, 1.76, 0.77], dark);
-    b.box([s * 0.07 - 0.02, 1.72, 0.64], [s * 0.07 + 0.02, 1.77, 0.74], dark);
-    b.box([s * 0.13 - 0.03, 1.48, 0.62], [s * 0.13 + 0.03, 1.6, 0.67], coat);
-  }
-  return b.build();
-}
-
-/** A dairy cow of the valley: red-brown with a white face, belly and socks, a bell at the neck. Faces +z. */
-function buildCow(): THREE.BufferGeometry {
-  const b = new MeshBuilder();
-  const coat = rgb('#8a4a2a');
-  const pale = rgb('#efe6d6');
-  const dark = rgb('#3a2a20');
-  const pink = rgb('#d9a79a');
-  const brass = rgb('#c9a23c');
-  const M = () => new THREE.Matrix4();
-  // barrel of a body, a little deeper at the belly
-  b.box([-0.34, 0.74, -0.9], [0.34, 1.38, 0.72], coat, scaleRgb(coat, 0.82));
-  b.box([-0.3, 0.66, -0.6], [0.3, 0.78, 0.5], pale);
-  b.box([-0.345, 0.95, -0.25], [0.345, 1.3, 0.2], pale);
-  // legs with white socks
-  for (const [x, z] of [[-0.24, 0.52], [0.24, 0.52], [-0.24, -0.72], [0.24, -0.72]]) {
-    b.box([x - 0.08, 0.28, z - 0.08], [x + 0.08, 0.8, z + 0.08], coat);
-    b.box([x - 0.075, 0.06, z - 0.075], [x + 0.075, 0.3, z + 0.075], pale);
-    b.box([x - 0.08, 0, z - 0.08], [x + 0.08, 0.07, z + 0.08], dark);
-  }
-  // udder and tail
-  b.box([-0.14, 0.56, -0.5], [0.14, 0.7, -0.2], pink);
-  b.box([-0.03, 0.7, -0.95], [0.03, 1.3, -0.89], coat);
-  b.box([-0.05, 0.56, -0.96], [0.05, 0.72, -0.88], dark);
-  // neck down to the grass, and the head
-  b.push(M().makeTranslation(0, 1.16, 0.66).multiply(M().makeRotationX(0.95)));
-  b.box([-0.17, -0.12, 0], [0.17, 0.2, 0.62], coat);
-  b.pop();
-  b.box([-0.17, 0.5, 1.02], [0.17, 0.86, 1.42], pale, pale);
-  b.box([-0.175, 0.72, 1.0], [0.175, 0.88, 1.2], coat);
-  b.box([-0.13, 0.48, 1.38], [0.13, 0.66, 1.5], pink);
-  for (const s of [-1, 1]) {
-    b.box([s * 0.2 - 0.07, 0.76, 1.02], [s * 0.2 + 0.07, 0.84, 1.1], coat);
-    b.box([s * 0.13 - 0.025, 0.86, 1.04], [s * 0.13 + 0.025, 0.98, 1.09], pale);
-  }
-  b.box([-0.07, 0.62, 0.9], [0.07, 0.76, 1.0], brass);
-  return b.build();
-}
-
-/** Eagle with spread wings; aData.x marks how far along the wing a vertex is, for the flap. */
-function buildEagle(): THREE.BufferGeometry {
-  const b = new MeshBuilder();
-  const brown = rgb('#3b2c22');
-  const tip = rgb('#1e1713');
-  const gold = rgb('#c9a35a');
-  b.box([-0.12, -0.08, -0.45], [0.12, 0.1, 0.4], brown);
-  b.box([-0.08, -0.02, 0.4], [0.08, 0.1, 0.62], gold);
-  b.tri([-0.18, 0, -0.45], [0.18, 0, -0.45], [0, 0, -0.85], brown, brown, tip, [0, 1, 0]);
-  for (const s of [-1, 1]) {
-    b.tri([s * 0.1, 0.03, 0.3], [s * 0.1, 0.03, -0.25], [s * 1.1, 0.03, 0.05], brown, brown, brown, [0, 1, 0], 0, 0, 0.5);
-    b.tri([s * 0.1, 0.03, -0.25], [s * 1.1, 0.03, -0.3], [s * 1.1, 0.03, 0.05], brown, brown, brown, [0, 1, 0], 0, 0.5, 0.5);
-    b.tri([s * 1.1, 0.03, 0.05], [s * 1.1, 0.03, -0.3], [s * 2.0, 0.03, -0.25], brown, brown, tip, [0, 1, 0], 0.5, 0.5, 1);
-  }
-  return b.build();
-}
+const CHAMOIS_SCALE = 1.5;
+const COW_SCALE = 1.5;
+/** Nobody can make out an animal from further off than this, m. */
+const SEEN = 1500;
 
 export interface Animals {
   group: THREE.Group;
   herds: { x: number; z: number }[];
   /** where the cows graze in summer */
   pastures: { x: number; z: number }[];
+  /** what the chamois and the cows are doing, for the checks */
+  wild: ReturnType<typeof createHerds>;
+  cattle: ReturnType<typeof createHerds>;
   /** the pistes rested for the summer: a few cows are put out on each, at these places */
   setRested(spots: { x: number; z: number }[]): void;
-  /** `summer` brings the cows up to the pastures */
-  update(dt: number, summer?: boolean): void;
+  /** what stands on the ground: nobody grazes there */
+  setBuilt(list: { x: number; z: number; r: number }[]): void;
+  /** `summer` brings the cows up to the pastures; `people` are those out of doors, `falling` metres of new snow since the last time */
+  update(dt: number, summer: boolean, hour: number, people: Someone[], falling: number, eye: THREE.Vector3): void;
 }
 
 export function createAnimals(world: World, scatter: Scatter): Animals {
@@ -111,10 +39,20 @@ export function createAnimals(world: World, scatter: Scatter): Animals {
   const aColor: N = attribute('aColor', 'vec3');
   const aData: N = attribute('aData', 'vec2');
 
-  const coatMat = new THREE.MeshLambertNodeMaterial();
-  coatMat.colorNode = aColor;
-  applyWorldLighting(coatMat);
-
+  let built: { x: number; z: number; r: number }[] = [];
+  const road = roadwayOf(world);
+  // (coarse: the road's points are a few metres apart)
+  const byRoad = new Set<number>();
+  if (road) for (let i = 0; i < road.n; i++) for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) byRoad.add((Math.floor(road.r[i * 2] / 14) + a) * 4096 + Math.floor(road.r[i * 2 + 1] / 14) + b);
+  const taken = (x: number, z: number): boolean => {
+    if (byRoad.has(Math.floor(x / 14) * 4096 + Math.floor(z / 14))) return true;
+    for (const b of built) if (Math.abs(b.x - x) < b.r + 4 && Math.abs(b.z - z) < b.r + 4) return true;
+    for (const h of world.houses) if (Math.abs(h.x - x) < h.r + 4 && Math.abs(h.z - z) < h.r + 4) return true;
+    return world.heightAt(x, z) < world.lake.level + 1.5 && Math.hypot((x - world.lake.x) / (world.lake.rx + 40), (z - world.lake.z) / (world.lake.rz + 40)) < 1.15;
+  };
+  const wildGround = openGround(world, scatter, taken, 0.85);
+  const cowGround = openGround(world, scatter, taken, 0.42);
+  const runGround = openGround(world, scatter, taken, 0.7, true);
   // herds stand on open ground near the treeline, away from the runs
   const herds: { x: number; z: number }[] = [];
   let tries = 0;
@@ -129,18 +67,8 @@ export function createAnimals(world: World, scatter: Scatter): Animals {
     if (herds.some((h) => Math.hypot(h.x - x, h.z - z) < 500)) continue;
     herds.push({ x, z });
   }
-  interface Beast { hx: number; hz: number; x: number; z: number; yaw: number; turn: number; pause: number }
-  const beasts: Beast[] = [];
-  for (const h of herds) {
-    const n = 3 + Math.floor(rnd() * 4);
-    for (let i = 0; i < n; i++) {
-      beasts.push({ hx: h.x, hz: h.z, x: h.x + (rnd() - 0.5) * 50, z: h.z + (rnd() - 0.5) * 50, yaw: rnd() * 6.28, turn: 0, pause: rnd() * 6 });
-    }
-  }
-  const herdMesh = new THREE.InstancedMesh(buildChamois(), coatMat, Math.max(1, beasts.length));
-  herdMesh.castShadow = true;
-  herdMesh.frustumCulled = false;
-  group.add(herdMesh);
+  const wild = createHerds(world, CHAMOIS, wildGround, world.seed * 31 + 7);
+  wild.set(herds.map((h) => makeHerd(h.x, h.z, 5 + Math.floor(rnd() * 5), 13, CHAMOIS, wildGround.free, rnd)));
 
   // cows on the valley pastures in summer: open, gentle ground a walk from the village
   const pastures: { x: number; z: number }[] = [];
@@ -158,43 +86,46 @@ export function createAnimals(world: World, scatter: Scatter): Animals {
     if (pastures.some((h) => Math.hypot(h.x - x, h.z - z) < 260)) continue;
     pastures.push({ x, z });
   }
-  const cows: Beast[] = [];
-  for (const h of pastures) {
-    const n = 5 + Math.floor(rnd() * 5);
-    for (let i = 0; i < n; i++) cows.push({ hx: h.x, hz: h.z, x: h.x + (rnd() - 0.5) * 70, z: h.z + (rnd() - 0.5) * 70, yaw: rnd() * 6.28, turn: 0, pause: rnd() * 9 });
-  }
-  const cowMesh = new THREE.InstancedMesh(buildCow(), coatMat, Math.max(1, cows.length));
-  cowMesh.castShadow = true;
-  cowMesh.frustumCulled = false;
-  cowMesh.visible = false;
-  group.add(cowMesh);
+  // (they are the farmers' and stay on their own ground, whoever comes by)
+  const cattle = createHerds(world, COW, cowGround, world.seed * 17 + 3);
+  cattle.set(pastures.map((h) => makeHerd(h.x, h.z, 7 + Math.floor(rnd() * 5), 24, COW, cowGround.free, rnd)));
   // and on the pistes the owner rests for the summer: the farmer's cattle graze them
   const REST_CAP = 72;
-  let rested: Beast[] = [];
+  const guests = createHerds(world, COW, runGround, world.seed * 13 + 1);
   let restKey = '';
-  const restMesh = new THREE.InstancedMesh(buildCow(), coatMat, REST_CAP);
-  restMesh.castShadow = true;
-  restMesh.frustumCulled = false;
-  restMesh.visible = false;
-  restMesh.count = 0;
-  group.add(restMesh);
   const setRested = (spots: { x: number; z: number }[]): void => {
     const k = spots.map((p0) => `${Math.round(p0.x)},${Math.round(p0.z)}`).join(';');
     if (k === restKey) return;
     restKey = k;
-    rested = [];
-    for (const h of spots) {
-      for (let i = 0; i < 3 && rested.length < REST_CAP; i++) rested.push({ hx: h.x, hz: h.z, x: h.x + (rnd() - 0.5) * 26, z: h.z + (rnd() - 0.5) * 26, yaw: rnd() * 6.28, turn: 0, pause: rnd() * 9 });
-    }
-    restMesh.count = rested.length;
+    guests.set(spots.slice(0, REST_CAP / 3).map((h) => makeHerd(h.x, h.z, 3, 13, COW, runGround.free, rnd)));
   };
+
+  const stock = (geo: THREE.BufferGeometry, joints: Joints, cap: number) => {
+    const mesh = new THREE.InstancedMesh(geo, createBeastMaterial(joints), cap);
+    const move = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
+    move.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aMove', move);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    group.add(mesh);
+    return { mesh, move, cap };
+  };
+  const wildMesh = stock(buildChamois(), CHAMOIS_JOINTS, 64);
+  const cowMesh = stock(buildCow(), COW_JOINTS, 130);
+  // (hooves: small and near each other)
+  const prints = createPrints({ max: 1400, wide: 0.62, long: 1, slim: 1.35, foot: 0.115, dark: 0.42 });
+  group.add(prints.mesh);
 
   // eagles ride circles over the valley; wings flex gently
   const eagleMat = new THREE.MeshLambertNodeMaterial({ side: THREE.DoubleSide });
   eagleMat.colorNode = aColor;
   eagleMat.positionNode = Fn(() => {
-    const flap = sin(time.mul(2.2).add(positionLocal.x.mul(0.01)));
-    return positionLocal.add(vec3(0, aData.x.mul(aData.x).mul(flap.mul(0.5).add(0.25)), 0));
+    // it soars; now and then a few beats, the tips behind the shoulders
+    const beats: N = smoothstep(0.72, 0.9, sin(time.mul(0.42)));
+    const flap: N = sin(time.mul(5.2).sub(aData.x.mul(1.1))).mul(beats).mul(0.55);
+    return positionLocal.add(vec3(0, aData.x.mul(aData.x).mul(flap.add(0.26)), 0));
   })();
   applyWorldLighting(eagleMat);
   const eagleGeo = buildEagle();
@@ -217,42 +148,68 @@ export function createAnimals(world: World, scatter: Scatter): Animals {
   const q = new THREE.Quaternion();
   const e = new THREE.Euler();
   const p = new THREE.Vector3();
-  const s = new THREE.Vector3(ANIMAL_SCALE, ANIMAL_SCALE, ANIMAL_SCALE);
-  /** graze, amble a few steps, graze again; drift back toward the herd */
-  const graze = (list: Beast[], mesh: THREE.InstancedMesh, dt: number, range: number, pace: number, rest: number) => {
-    for (let i = 0; i < list.length; i++) {
-      const bst = list[i];
-      bst.pause -= dt;
-      if (bst.pause < 0) {
-        const home = Math.atan2(bst.hx - bst.x, bst.hz - bst.z);
-        bst.turn = Math.hypot(bst.hx - bst.x, bst.hz - bst.z) > range ? home : bst.yaw + (rnd() - 0.5) * 2.4;
-        bst.pause = rest + rnd() * rest * 2.3;
+  const s = new THREE.Vector3();
+  const show = (to: ReturnType<typeof stock>, lists: Herd[][], j: Joints, size: number, eye: THREE.Vector3 | null): void => {
+    let n = 0;
+    s.setScalar(size);
+    for (const list of lists) for (const h of list) {
+      if (eye && Math.hypot(h.x - eye.x, h.z - eye.z) > SEEN + 100) continue;
+      for (const b of h.beasts) {
+        if (n >= to.cap) break;
+        const sx = Math.sin(b.yaw);
+        const cz = Math.cos(b.yaw);
+        // on the slope as it lies: along the body in full, across it a little
+        const along = (world.heightAt(b.x + sx * 0.9, b.z + cz * 0.9) - world.heightAt(b.x - sx * 0.9, b.z - cz * 0.9)) / 1.8;
+        const across = (world.heightAt(b.x + cz * 0.5, b.z - sx * 0.5) - world.heightAt(b.x - cz * 0.5, b.z + sx * 0.5)) / 1.0;
+        const lean = 0.2 + b.lie * 0.7;
+        const legs = j.poll[0] * 0.56;
+        const len = (4 * (j.swing[0] + (j.swing[1] - j.swing[0]) * b.run) * legs * size) * (1 + b.run * 0.35);
+        const phase = (b.gone / len) * Math.PI * 2;
+        const walk = j.cow ? COW.walk : CHAMOIS.walk;
+        // (in the air between one push and the next)
+        const hop = b.run * Math.max(0, Math.sin(phase + 2.4)) * 0.22 * size;
+        const y = world.heightAt(b.x, b.z) + hop - b.lie * legs * size * 0.74 - Math.abs(across) * (1 - lean) * 0.14 * size;
+        p.set(b.x, y, b.z);
+        e.set(-Math.atan(along) * 0.92, b.yaw, Math.atan(across) * lean, 'YXZ');
+        q.setFromEuler(e);
+        m.compose(p, q, s);
+        to.mesh.setMatrixAt(n, m);
+        const stride = Math.min(1, b.v / (walk * 0.7));
+        const herdOf = Math.floor(b.own * 97) % 10;
+        to.move.setXYZW(n, phase, b.lie > 0.02 ? -b.lie : stride, b.head, j.cow ? (herdOf < 5 ? 0 : herdOf < 8 ? 1 : 2) * 10 + b.own * 9.9 : b.run);
+        n++;
       }
-      const moving = bst.pause > rest * 0.9;
-      let d = bst.turn - bst.yaw;
-      d = Math.atan2(Math.sin(d), Math.cos(d));
-      bst.yaw += d * Math.min(1, dt * 1.5);
-      if (moving) {
-        bst.x += Math.sin(bst.yaw) * pace * dt;
-        bst.z += Math.cos(bst.yaw) * pace * dt;
-      }
-      const y = world.heightAt(bst.x, bst.z);
-      // stand square to the slope
-      const ahead = world.heightAt(bst.x + Math.sin(bst.yaw) * 1.5, bst.z + Math.cos(bst.yaw) * 1.5);
-      p.set(bst.x, y, bst.z);
-      e.set(Math.atan((y - ahead) / 1.5) * 0.9, bst.yaw, 0, 'YXZ');
-      q.setFromEuler(e);
-      m.compose(p, q, s);
-      mesh.setMatrixAt(i, m);
     }
-    mesh.instanceMatrix.needsUpdate = true;
+    to.mesh.count = n;
+    to.mesh.visible = n > 0;
+    if (!n) return;
+    sendInstances(to.mesh);
+    to.move.needsUpdate = true;
   };
-  const update = (dt: number, summer = false) => {
-    graze(beasts, herdMesh, dt, 45, 0.9, 3);
-    cowMesh.visible = summer && cows.length > 0;
-    if (cowMesh.visible) graze(cows, cowMesh, dt, 55, 0.45, 7);
-    restMesh.visible = summer && rested.length > 0;
-    if (restMesh.visible) graze(rested, restMesh, dt, 16, 0.4, 8);
+  const track = (): void => {
+    for (const h of wild.herds) for (const b of h.beasts) {
+      const every = b.run > 0.5 ? 2.1 : 1.05;
+      if (b.print < every) continue;
+      b.print = 0;
+      prints.lay(world, b.x, b.z, b.yaw);
+    }
+  };
+  const update: Animals['update'] = (dt, summer, hour, people, falling, eye) => {
+    prints.fallen.value += falling;
+    prints.mesh.visible = !summer;
+    // (in small steps, however long a picture took)
+    for (let t = Math.min(dt, 1.2); t > 0; t -= 0.06) {
+      const d = Math.min(0.06, t);
+      wild.step(d, hour, people);
+      if (summer) {
+        cattle.step(d, hour, people);
+        guests.step(d, hour, people);
+      }
+    }
+    if (!summer) track();
+    prints.send();
+    show(wildMesh, [wild.herds], CHAMOIS_JOINTS, CHAMOIS_SCALE, eye);
+    show(cowMesh, summer ? [cattle.herds, guests.herds] : [], COW_JOINTS, COW_SCALE, eye);
     for (const g of eagles) {
       g.a += g.w * dt;
       g.mesh.position.set(g.cx + Math.cos(g.a) * g.r, g.h + Math.sin(g.a * 0.7) * 18, g.cz + Math.sin(g.a) * g.r);
@@ -261,7 +218,10 @@ export function createAnimals(world: World, scatter: Scatter): Animals {
       g.mesh.rotation.set(0, heading, -0.35 * Math.sign(g.w), 'YXZ');
     }
   };
-  update(0);
-  graze(cows, cowMesh, 0, 55, 0.45, 7);
-  return { group, herds, pastures, update, setRested };
+  // they have been about before anybody looked: their prints are there already
+  for (let i = 0; i < 900; i++) {
+    wild.step(0.1, 10, []);
+    track();
+  }
+  return { group, herds, pastures, wild, cattle, update, setRested, setBuilt: (list) => void (built = list) };
 }

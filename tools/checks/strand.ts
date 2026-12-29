@@ -6,7 +6,8 @@ import { Session } from '../../src/game/session';
 // Nobody is to be caught on the mountain by the snow going or by the season turning.
 // 1. A thaw in the middle of a ski day: at half past eleven the snowpack is cut to a few
 //    centimetres by hand, and the network is redrawn the way it is when the player builds
-//    something. No run may be roped off before the next morning, and nobody rescued.
+//    something: that alone ropes nothing off. The next full hour does, nobody is sent up to
+//    those runs any more, everyone still up there gets down, and nobody is rescued.
 // 2. The calendar turning from April to May at every speed: nothing is taken from under
 //    anyone. The runs that had snow on the last day of April are still skied the next noon.
 const seed = Number(process.argv[2] ?? 7);
@@ -40,9 +41,26 @@ const say = (ok: boolean, text: string): void => {
   // and what an avalanche or a light switch does
   (s as unknown as { checkSnow(tell: boolean): void }).checkSnow(false);
   shutNow = Math.max(shutNow, resort.runs.filter((r) => r.shutLength > 0).length);
+  say(shutNow === 0, `thaw at 11:30 with ${there} people on the mountain: ${shutNow} runs roped off by a redraw alone`);
+  while (s.clock.hour < 12.05) s.step(2);
+  const late = resort.runs.filter((r) => r.shutLength > 0).length;
+  say(late === resort.runs.length, `at twelve: ${late} of ${resort.runs.length} runs closed for want of snow`);
+  for (const t of news) console.log(`     > ${t.slice(0, 200)}`);
+  while (s.clock.hour < 13.5) s.step(2);
+  let setOff = 0;
+  const on = new Set(s.people.guests.filter((g) => g.state === 4 && g.edge?.kind === 'run').map((g) => g.id));
+  const first = on.size;
+  while (s.clock.hour < 15.5) {
+    s.step(2);
+    for (const g of s.people.guests) if (g.state === 4 && g.edge?.kind === 'run' && !on.has(g.id)) {
+      on.add(g.id);
+      setOff++;
+    }
+  }
+  say(setOff < there * 0.1, `from half past one to half past three: ${setOff} set off down a closed run (${first} were on one at half past one)`);
   while (s.clock.day === 3 && s.clock.hour < 18) s.step(2);
+  say(s.people.guests.length < there * 0.1, `${s.people.guests.length} still about at six in the evening`);
   const rescued = s.people.today.rescued - before;
-  say(shutNow === 0, `thaw at 11:30 with ${there} people on the mountain: ${shutNow} runs roped off during the day`);
   say(rescued === 0, `${rescued} people had to be fetched by the patrol that day`);
   const live = resort.thinnest(resort.runs[0], (x, z) => resort.snow.depthAt(s.weather, x, z));
   console.log(`     ${resort.runs[0].name} has ${Math.round(live.cm)} cm at its thinnest that evening`);
@@ -58,6 +76,32 @@ const say = (ok: boolean, text: string): void => {
   while (!(s.clock.day === 4 && s.clock.hour >= 12.1)) s.step(2);
   const shutAfter = resort.runs.filter((r) => r.shutLength > 0 || r.use !== 'ski').length;
   say(shutAfter === 0, `40 cm falls at eleven: ${shutAfter} runs still shut an hour later`);
+}
+
+// the same thaw, but only low down: the upper runs lose their way home and nothing else
+{
+  const resort = new Resort(world, forest);
+  resort.buildStarter();
+  const s = new Session(resort, seed);
+  s.fitFleet();
+  s.news = () => {};
+  while (!(s.clock.day === 3 && s.clock.hour >= 11.5)) s.step(2);
+  const lift = resort.lifts.find((l) => l.type !== 'drag')!;
+  const line = lift.base.y + (lift.top.y - lift.base.y) * 0.3;
+  const there = s.people.guests.length;
+  const r0 = s.people.today.rescued;
+  const real = s.weather.depthAt.bind(s.weather);
+  s.weather.depthAt = (y: number) => (y < line ? 0 : real(y));
+  while (s.clock.hour < 12.05) s.step(2);
+  const part = resort.runs.filter((r) => r.shutLength > 0 && r.shutLength < r.length * 0.999);
+  let afoot = 0;
+  while (s.clock.hour < 18) {
+    s.step(2);
+    for (const g of s.people.guests) if (g.state === 4 && g.pose === 3 && g.edge?.who === 4) afoot++;
+  }
+  console.log(`     ${resort.runs.map((r) => `${r.name} ${Math.round(r.shutLength)} of ${Math.round(r.length)} m closed`).join(', ')}; seen walking down over bare ground ${afoot} times`);
+  say(resort.runs.some((r) => r.shutLength > 0), `bare below ${Math.round(line)} m at 11:30 with ${there} on the mountain: closed there at twelve (${part.length} runs in part)`);
+  say(s.people.today.rescued === r0 && s.people.guests.length < there * 0.1, `${s.people.today.rescued - r0} fetched by the patrol, ${s.people.guests.length} still about at six`);
 }
 
 for (const speed of [1, 3, 5]) {

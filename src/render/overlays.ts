@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { attribute, float, vec4 } from 'three/tsl';
 import { CELL, World } from '../gen/terrain';
 import { LIFT_TYPES } from '../sim/liftTypes';
-import { GradePlan, LiftPlan, Run, RunPlan, cableSag, gradeClass, stationPad, trailClass } from '../sim/resort';
+import { GradePlan, LiftPlan, Run, RunPlan, cableSag, gradeClass, stationPad, trackClass, trailClass } from '../sim/resort';
 import { MeshBuilder, RGB, rgb } from './meshBuilder';
 import { N, U } from './shared';
 
@@ -281,7 +281,7 @@ export function createOverlays(world: World): Overlays {
         // (a trail is a narrow thing: drawn a little wider than it is, to be seen)
         plan.trail ? 3.6 : plan.width / 2,
         // each stretch in the colour of its own steepness, so the hard pitch shows where it is
-        (i) => (bad ? BAD : mark && i >= mark.i0 && i <= mark.i1 ? ICE : STRIP_RGB[(plan.trail ? trailClass : gradeClass)((plan.steep[Math.max(0, i - 1)] + plan.steep[i] + plan.steep[Math.min(plan.count - 1, i + 1)]) / 3)]),
+        (i) => (bad ? BAD : mark && i >= mark.i0 && i <= mark.i1 ? ICE : STRIP_RGB[(plan.track ? trackClass : plan.trail ? trailClass : gradeClass)((plan.steep[Math.max(0, i - 1)] + plan.steep[i] + plan.steep[Math.min(plan.count - 1, i + 1)]) / 3)]),
       );
     },
     showLift(plan) {

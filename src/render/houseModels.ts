@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { mulberry32 } from '../core/rng';
 import { House, HouseBlock, houseParts } from '../gen/houses';
 import { BEAM, FRAME, ROOF, SNOW, STONE, TIMBER, gableRoof, windowAt } from './buildings';
+import { icicles, snowCushion, snowQuilt } from './roofSnow';
 import { MeshBuilder, RGB, SURF, V3, rgb, scaleRgb } from './meshBuilder';
 
 /**
@@ -11,7 +12,7 @@ import { MeshBuilder, RGB, SURF, V3, rgb, scaleRgb } from './meshBuilder';
  * the same roof. Front toward +z, in the model's own metres.
  */
 
-const PLASTER = [rgb('#ece6d8'), rgb('#e3d9c6'), rgb('#f1ede4'), rgb('#e8dcc2'), rgb('#dde0d8')];
+const PLASTER = [rgb('#f3ead6'), rgb('#efdfbf'), rgb('#f6efe0'), rgb('#f1ddb4'), rgb('#ecdccb')];
 const SHUTTER = [rgb('#3e7a4a'), rgb('#b23a2e'), rgb('#2f5f8a'), rgb('#c79a3a'), rgb('#5a3b2b')];
 const BARN = [rgb('#4a3526'), rgb('#5b4230'), rgb('#3e2d22')];
 const WEATHERED = rgb('#7b6c5d');
@@ -47,20 +48,6 @@ function slab(b: MeshBuilder, pts: V3[], n: V3, thick: number, top: RGB, side: R
   }
 }
 
-/** The same plate's winter coat: a layer of snow lying on it, a little short of its edges. */
-function snowOn(b: MeshBuilder, pts: V3[], n: V3): void {
-  const c: V3 = [0, 0, 0];
-  for (const q of pts) {
-    c[0] += q[0] / pts.length;
-    c[1] += q[1] / pts.length;
-    c[2] += q[2] / pts.length;
-  }
-  const inset = pts.map((q): V3 => [c[0] + (q[0] - c[0]) * 0.975 + n[0] * 0.5, c[1] + (q[1] - c[1]) * 0.975 + n[1] * 0.5, c[2] + (q[2] - c[2]) * 0.975 + n[2] * 0.5]);
-  b.forceSnow = 2;
-  slab(b, inset, n, 0.5, SNOW, scaleRgb(SNOW, 0.86));
-  b.forceSnow = null;
-}
-
 /**
  * A roof with its ridge along z whose ends are hipped: `hip` 1 all the way down to the eaves,
  * less for the clipped gable of a farmhouse. Returns the height of the ridge, and how high the
@@ -89,12 +76,13 @@ function hippedRoof(b: MeshBuilder, w: number, d: number, wallTop: number, pitch
     const n: V3 = [s * Math.sin(pitch), Math.cos(pitch), 0];
     b.surf = SURF.roof;
     slab(b, pts, n, 0.42, col, dark);
-    snowOn(b, pts, n);
+    snowQuilt(b, pts, n, [true, true, false, false, false, true]);
+    icicles(b, [s * (xe + 0.06), ye - 0.3, -ze + 0.3], [s * (xe + 0.06), ye - 0.3, ze - 0.3], w * 3 + s + d);
     b.surf = SURF.plain;
     // fascia along the eave, and boards up the slope of the clipped gable
     b.beam([s * xe, ye - 0.24, -ze], [s * xe, ye - 0.24, ze], 0.1, BEAM);
     if (!full) for (const e of [-1, 1]) b.beam([s * xe, ye - 0.2, e * ze], [s * xh, yh - 0.2, e * ze], 0.08, BEAM);
-    for (const e of [-1, 1]) b.beam([s * xh, yh + 0.04, e * ze], [0, ridge + 0.04, e * zr], 0.11, scaleRgb(col, 0.7));
+    for (const e of [-1, 1]) b.beam([s * xh * 0.92, yh + (ridge - yh) * 0.08 - 0.05, e * (ze + (zr - ze) * 0.08)], [0, ridge - 0.02, e * zr], 0.09, scaleRgb(col, 0.7));
   }
   for (const e of [-1, 1]) {
     const pts: V3[] = [
@@ -106,7 +94,7 @@ function hippedRoof(b: MeshBuilder, w: number, d: number, wallTop: number, pitch
     const n: V3 = [0, (ze - zr) / l, (e * (ridge - yh)) / l];
     b.surf = SURF.roof;
     slab(b, pts, n, 0.42, col, dark);
-    snowOn(b, pts, n);
+    snowQuilt(b, pts, n, [true, false, false]);
     b.surf = SURF.plain;
     b.beam([-xh, yh - 0.24, e * ze], [xh, yh - 0.24, e * ze], 0.1, BEAM);
   }
@@ -181,8 +169,8 @@ function block(b: MeshBuilder, h: House, k: HouseBlock, look: Look): void {
   b.push(M().makeTranslation(cx, 0, cz).multiply(M().makeRotationY(turned ? Math.PI / 2 : 0)));
   const pitch = look.pitch;
   const apex = top + (w / 2) * Math.tan(pitch);
-  const eave = h.role === 'lodge' ? 1.35 : 1.05 + (h.seed % 5) * 0.08;
-  const over = h.role === 'lodge' ? 1.5 : 1.0 + (h.seed % 3) * 0.2;
+  const eave = h.role === 'lodge' ? 1.5 : 1.3 + (h.seed % 5) * 0.09;
+  const over = h.role === 'lodge' ? 1.9 : 1.5 + (h.seed % 3) * 0.22;
   let wall = apex;
   if (k.hip > 0) wall = hippedRoof(b, w, d, top, pitch, eave, k.hip > 0.99 ? eave : over * 0.55, look.roof, k.hip).wall;
   else {
@@ -241,9 +229,29 @@ function block(b: MeshBuilder, h: House, k: HouseBlock, look: Look): void {
   b.surf = SURF.plain;
 }
 
+const BLOOM = [rgb('#d8323a'), rgb('#e8557f'), rgb('#f3f0ea'), rgb('#d8323a')];
+/** Boxes along the outside of a balustrade: geraniums in summer, a cushion of snow over them in winter. */
+function flowerBoxes(b: MeshBuilder, x0: number, x1: number, y: number, z: number): void {
+  const n = Math.max(1, Math.floor((x1 - x0) / 2.3));
+  for (let i = 0; i < n; i++) {
+    const c = x0 + ((i + 0.5) / n) * (x1 - x0);
+    b.surf = SURF.plain;
+    b.box([c - 0.72, y - 0.02, z - 0.02], [c + 0.72, y + 0.2, z + 0.26], scaleRgb(BEAM, 1.25));
+    b.surf = SURF.paint;
+    for (let k = 0; k < 5; k++) {
+      const x = c - 0.56 + k * 0.28;
+      const lift = ((k * 7 + i * 3) % 3) * 0.03;
+      b.box([x - 0.13, y + 0.16, z], [x + 0.13, y + 0.32 + lift, z + 0.3], rgb('#3f7a35'));
+      b.box([x - 0.1, y + 0.28 + lift, z + 0.05], [x + 0.1, y + 0.4 + lift, z + 0.33], BLOOM[(i * 2 + k + Math.floor(Math.abs(x0) * 7)) % 4]);
+    }
+    b.surf = SURF.plain;
+    snowCushion(b, c - 0.8, c + 0.8, y + 0.13, z - 0.08, z + 0.4, 0.42);
+  }
+}
+
 /** Balconies across a wall that faces +z: deck on brackets, plank balustrade, posts up to the eave. */
 function balconies(b: MeshBuilder, x0: number, x1: number, z0: number, from: number, floors: number, base: number, wallTop: number, timber: RGB, posts: boolean): void {
-  const depth = 1.4;
+  const depth = 1.7;
   for (let f = from; f <= floors; f++) {
     const y = base + HF * (f - 1) + 0.12;
     b.surf = SURF.boards;
@@ -253,6 +261,7 @@ function balconies(b: MeshBuilder, x0: number, x1: number, z0: number, from: num
     for (const x of [x0, x1]) b.box([x - 0.04, y + 0.12, z0], [x + 0.04, y + 0.92, z0 + depth], scaleRgb(timber, 1.08));
     b.surf = SURF.plain;
     b.box([x0 - 0.06, y + 0.92, z0 + depth - 0.16], [x1 + 0.06, y + 1.04, z0 + depth + 0.06], BEAM, BEAM, 0.85);
+    flowerBoxes(b, x0, x1, y + 0.62, z0 + depth);
     const n = Math.max(2, Math.round((x1 - x0) / 3.4));
     for (let q = 0; q <= n; q++) {
       const x = Math.min(x1 - 0.1, Math.max(x0 + 0.1, x0 + ((x1 - x0) * q) / n));
@@ -260,6 +269,25 @@ function balconies(b: MeshBuilder, x0: number, x1: number, z0: number, from: num
       if (posts && f === floors) b.box([x - 0.09, y, z0 + depth - 0.18], [x + 0.09, wallTop + 0.25, z0 + depth], BEAM);
     }
   }
+}
+
+/** The top of a house's chimney, in its own plan. */
+export function chimneyOf(h: House): V3 {
+  const k = houseParts(h).blocks[0];
+  const turned = k.ridge === 'x';
+  const span = turned ? k.z1 - k.z0 : k.x1 - k.x0;
+  const len = turned ? k.x1 - k.x0 : k.z1 - k.z0;
+  const across = span * 0.22;
+  const along = k.barnBehind !== null ? len * 0.2 : -len * 0.15;
+  const ridge = wallTopOf(k) + (span / 2 + OV) * Math.tan(pitchOf(h));
+  // (on a hipped roof the ridge is short: keep the stack where the roof is high)
+  return [(k.x0 + k.x1) / 2 + (turned ? along : across), ridge + (k.hip > 0.99 ? 0.6 : 1.15), (k.z0 + k.z1) / 2 + (turned ? across : along)];
+}
+
+/** How steep its roof is. */
+function pitchOf(h: House): number {
+  const q = mulberry32(h.seed * 3 + 29)();
+  return h.stones ? 0.35 + q * 0.04 : h.role === 'lodge' ? 0.46 : 0.46 + q * 0.12 + (h.floors >= 3 ? 0.08 : 0);
 }
 
 export function addHouse(b: MeshBuilder, h: House): void {
@@ -273,7 +301,7 @@ export function addHouse(b: MeshBuilder, h: House): void {
     roof: h.stones ? WEATHERED : ROOF[Math.floor(rnd() * ROOF.length)],
     barn: BARN[Math.floor(rnd() * BARN.length)],
     shutter: rnd() < 0.7 ? SHUTTER[Math.floor(rnd() * SHUTTER.length)] : null,
-    pitch: h.stones ? 0.35 + rnd() * 0.04 : h.role === 'lodge' ? 0.46 : 0.44 + rnd() * 0.1 + (tall ? 0.08 : 0),
+    pitch: pitchOf(h),
     plasterUp: tall ? 1 + (h.seed % 2) : h.floors === 2 && h.seed % 4 === 0 ? 1 : 0,
     lit: () => (rnd() < 0.62 ? 0.55 + rnd() * 0.45 : 0),
     rnd,
@@ -355,22 +383,12 @@ export function addHouse(b: MeshBuilder, h: House): void {
 
   // chimney with a cap and a snow hat, on the block the rooms are in
   {
-    const k = blocks[0];
-    const turned = k.ridge === 'x';
-    const span = turned ? k.z1 - k.z0 : k.x1 - k.x0;
-    const len = turned ? k.x1 - k.x0 : k.z1 - k.z0;
-    const across = span * 0.22;
-    const along = k.barnBehind !== null ? len * 0.2 : -len * 0.15;
-    const cx = (k.x0 + k.x1) / 2 + (turned ? along : across);
-    const cz = (k.z0 + k.z1) / 2 + (turned ? across : along);
-    const top = wallTopOf(k);
-    const ridge = top + (span / 2 + OV) * Math.tan(look.pitch);
-    // (on a hipped roof the ridge is short: keep the stack where the roof is high)
-    const cTop = ridge + (k.hip > 0.99 ? 0.3 : 0.9);
+    const top = wallTopOf(blocks[0]);
+    const [cx, cTop, cz] = chimneyOf(h);
     b.surf = SURF.stone;
-    b.box([cx - 0.45, top, cz - 0.45], [cx + 0.45, cTop, cz + 0.45], STONE);
+    b.box([cx - 0.52, top, cz - 0.52], [cx + 0.52, cTop, cz + 0.52], STONE);
     b.surf = SURF.plain;
-    b.box([cx - 0.58, cTop, cz - 0.58], [cx + 0.58, cTop + 0.14, cz + 0.58], scaleRgb(STONE, 0.7));
+    b.box([cx - 0.68, cTop, cz - 0.68], [cx + 0.68, cTop + 0.16, cz + 0.68], scaleRgb(STONE, 0.7));
     b.forceSnow = 2;
     b.box([cx - 0.55, cTop + 0.14, cz - 0.55], [cx + 0.55, cTop + 0.42, cz + 0.55], SNOW);
     b.forceSnow = null;
