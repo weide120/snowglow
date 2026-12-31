@@ -10,12 +10,25 @@ export const SIZE_WORDS = ['', 'small', 'medium', 'large', 'very large'];
 export const DANGER_WORDS = ['', 'low', 'moderate', 'considerable', 'high', 'very high'];
 /** What one shot costs: the charge, and the flight or the climb to place it. */
 export const SHOT_COST = 320;
-/** How many paths the team of one avalanche post can shoot in a morning, and how far from the post, m. */
+/** How many paths the team of one avalanche post can shoot in a round, and how far from the post, m. */
 export const BLAST_SHOTS = 5;
 export const BLAST_REACH = 3200;
-/** When the team goes out, and when a run buried by its work is clear again, hours of the day. */
+/** When the team goes out in the morning, and when a run buried by that round is clear again, hours of the day. */
 export const BLAST_HOUR = 6.25;
 export const CLEARED_HOUR = 10;
+/**
+ * A snowfall loads a slope in hours, not days: the team goes out again every so many hours after the
+ * morning round, day and night, for what stands at the level set. Never below this level, though: under it
+ * a slope does not let go by itself, and shooting it round the clock would be charges thrown away.
+ */
+export const BLAST_EVERY = 2;
+export const BLAST_AGAIN = 3;
+/** Which of the team's rounds falls between two hours of the clock: 0 the morning's, 1 and up the later ones, -1 none. */
+export function blastRound(before: number, now: number): number {
+  const rounds = Math.round(24 / BLAST_EVERY);
+  const k = (h: number) => Math.floor((h - BLAST_HOUR + 24) / BLAST_EVERY) % rounds;
+  return k(before) === k(now) ? -1 : k(now);
+}
 /** Clearing a buried piste, euros a metre; repairs, as a share of what the thing cost. */
 export const CLEAR_COST_PER_M = 8;
 export const TOWER_REPAIR = 0.04;
@@ -24,8 +37,11 @@ export const BUILDING_REPAIR = 0.15;
 export const CAUGHT_COST = 4_000;
 
 const STEP = 16;
-/** Centimetres of unbonded snow on an ordinary start zone that make the danger "moderate to considerable" (index 1). */
-const SLAB_SCALE = 17;
+/**
+ * Centimetres of unbonded snow on an ordinary start zone that make the danger "moderate to considerable" (index 1).
+ * (Set by what a winter left alone lets go: about eighty slides on a mountain of sixty paths, thirty of them large.)
+ */
+const SLAB_SCALE = 30;
 /** Tangent of the angle from the top of the start zone to where a slide of size 1..4 comes to rest. */
 const ALPHA = [Infinity, 0.6, 0.5, 0.42, 0.36];
 const NAME_HEADS = ['Rot', 'Schwarz', 'Weiß', 'Breit', 'Hoch', 'Wild', 'Stein', 'Gams', 'Schaf', 'Bären', 'Hirsch', 'Mittags', 'Abend', 'Wetter', 'Teufels', 'Kessel', 'Nord', 'Sonn', 'Eis', 'Donner', 'Kalt', 'Grau', 'Lang', 'Krumm'];
@@ -112,7 +128,7 @@ const hash = (a: number, b: number, c: number): number => {
  * and wetness comes the danger, 1 to 5, and with it the chance that a path lets go by itself and
  * how big the slide is: a big one runs out far into the flat, a small one stops under the start
  * zone. What a slide sweeps is buried, broken or caught. A blasting team shoots loaded paths at
- * dawn, while the slides are still small and nobody is on the mountain.
+ * dawn, and again through a snowfall, while the slides are still small and nobody is under them.
  */
 export class Avalanches {
   readonly paths: AvPath[] = [];

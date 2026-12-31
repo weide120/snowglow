@@ -254,6 +254,20 @@ export function timeOf(e: NetEdge, skill: number): number {
   return e.carry > 0 && e.foot ? t * (1 - e.carry) + e.foot[skill] * e.carry : t;
 }
 
+/** Seconds a ride of `length` m takes on a lift at the pace it is run at now, with getting on and off. */
+export function rideTime(l: Lift, length: number): number {
+  return length / ropeSpeed(LIFT_TYPES[l.type], l.paceNow) + 15;
+}
+
+/**
+ * A lift is run at another pace: its rides take another time, and with them the ways home and what
+ * lies ahead of every place. Nothing else of the network depends on the pace, so it is not drawn again.
+ */
+export function repaceNetwork(net: Network): void {
+  for (const e of net.edges) if (e.kind === 'lift') e.time = rideTime(e.lift!, e.length);
+  solveNetwork(net);
+}
+
 /** How much less something is worth for lying `seconds` away. */
 export function later(seconds: number): number {
   return Math.pow(0.6, seconds / 600);
@@ -821,10 +835,9 @@ function assemble(resort: Resort, lay: Layout, mend: Mend | null): Network {
     for (let a = 0; a < ids.length; a++) {
       for (let b = a + 1; b < ids.length; b++) {
         const len = at[b] - at[a];
-        const v = ropeSpeed(t, l.paceNow);
         // (a lift that carries everyone names them all the same: nobody rides it on cross-country skis)
-        addEdge({ kind: 'lift', from: ids[a], to: ids[b], length: len, time: len / v + 15, lift: l, s0: a, s1: b, who: up });
-        if (down) addEdge({ kind: 'lift', from: ids[b], to: ids[a], length: len, time: len / v + 15, lift: l, s0: b, s1: a, who: down });
+        addEdge({ kind: 'lift', from: ids[a], to: ids[b], length: len, time: rideTime(l, len), lift: l, s0: a, s1: b, who: up });
+        if (down) addEdge({ kind: 'lift', from: ids[b], to: ids[a], length: len, time: rideTime(l, len), lift: l, s0: b, s1: a, who: down });
       }
     }
   }
@@ -906,22 +919,72 @@ const NEXT_DOOR = 130;
 
 /** Seconds from every place to the nearest of `doors`, for one level of skier. */
 function lunchField(net: Network, skill: number, doors: number[], who = SKI): Float32Array {
-  const eat = new Float32Array(net.nodes.length).fill(Infinity);
-  for (const d of doors) eat[d] = 0;
-  if (!doors.length) return eat;
-  for (let pass = 0; pass < net.nodes.length + 2; pass++) {
-    let changed = false;
-    for (const e of net.edges) {
-      if (e.kind === 'eat' || (e.who && !(e.who & who)) || (e.kind === 'run' && (e.shut || e.soft || tooHard(e, skill, who)))) continue;
-      const cost = timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 : 0);
-      if (eat[e.to] + cost < eat[e.from]) {
-        eat[e.from] = eat[e.to] + cost;
-        changed = true;
-      }
-    }
-    if (!changed) break;
+  return nearest(net.nodes.length, net.edges, doors, (e) => {
+    if (e.kind === 'eat' || (e.who && !(e.who & who)) || (e.kind === 'run' && (e.shut || e.soft || tooHard(e, skill, who)))) return -1;
+    return timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 : 0);
+  });
+}
+
+/**
+ * Seconds from every place to the nearest of `to`, by the ways `cost` gives a time for (it answers
+ * below zero for a way that is not one for whoever is asking). A place's time only ever comes down as
+ * shorter ways to it are found, so where it ends does not depend on the order the ways are looked at:
+ * a way is looked at again only when the place it leads to has come nearer, and the figures are those
+ * of going over every way again and again until nothing changes, for a small part of the work.
+ */
+export function nearest(places: number, ways: NetEdge[], to: number[], cost: (e: NetEdge) => number): Float32Array {
+  const dist = new Float32Array(places).fill(Infinity);
+  if (!to.length) return dist;
+  // the ways that count, with what each costs, listed by the place they lead to
+  const from = new Int32Array(ways.length);
+  const into = new Int32Array(ways.length);
+  const secs = new Float64Array(ways.length);
+  const first = new Int32Array(places + 1);
+  let n = 0;
+  for (const e of ways) {
+    const c = cost(e);
+    if (!(c >= 0)) continue;
+    from[n] = e.from;
+    into[n] = e.to;
+    secs[n] = c;
+    first[e.to + 1]++;
+    n++;
   }
-  return eat;
+  for (let v = 0; v < places; v++) first[v + 1] += first[v];
+  const next = first.slice(0, places);
+  const list = new Int32Array(n);
+  for (let i = 0; i < n; i++) list[next[into[i]]++] = i;
+  // the places that have come nearer and whose ways are still to be looked at
+  const queue = new Int32Array(places);
+  const waiting = new Uint8Array(places);
+  let head = 0;
+  let size = 0;
+  for (const v of to) {
+    dist[v] = 0;
+    if (waiting[v]) continue;
+    waiting[v] = 1;
+    queue[(head + size++) % places] = v;
+  }
+  while (size > 0) {
+    const v = queue[head];
+    head = (head + 1) % places;
+    size--;
+    waiting[v] = 0;
+    const here = dist[v];
+    for (let j = first[v]; j < first[v + 1]; j++) {
+      const i = list[j];
+      const u = from[i];
+      const t = here + secs[i];
+      if (!(t < dist[u])) continue;
+      const was = dist[u];
+      dist[u] = t;
+      // (kept as a single-precision figure it may come out as it was: then nothing has changed)
+      if (dist[u] === was || waiting[u]) continue;
+      waiting[u] = 1;
+      queue[(head + size++) % places] = u;
+    }
+  }
+  return dist;
 }
 
 /**
@@ -1259,23 +1322,11 @@ export function aheadWith(net: Network, who: number, wait: (e: NetEdge) => numbe
  * them. `rides`, where given, says which lift rides can be counted on: the others are no way at all.
  */
 function wayHome(places: number, kept: NetEdge[], who: number, skill: number, to: number[], rides?: (e: NetEdge) => boolean, wait?: (e: NetEdge) => number): Float32Array {
-  const dist = new Float32Array(places).fill(Infinity);
-  for (const n of to) dist[n] = 0;
-  // few nodes: a plain relaxation is enough
-  for (let pass = 0; pass < places + 2; pass++) {
-    let changed = false;
-    for (const e of kept) {
-      if (e.kind === 'run' && (e.shut || tooHard(e, skill, who))) continue;
-      if (rides && e.kind === 'lift' && !rides(e)) continue;
-      const cost = timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 + (wait ? wait(e) : 0) : 0) + (e.kind === 'eat' ? 600 : 0);
-      if (dist[e.to] + cost < dist[e.from]) {
-        dist[e.from] = dist[e.to] + cost;
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  return dist;
+  return nearest(places, kept, to, (e) => {
+    if (e.kind === 'run' && (e.shut || tooHard(e, skill, who))) return -1;
+    if (rides && e.kind === 'lift' && !rides(e)) return -1;
+    return timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 + (wait ? wait(e) : 0) : 0) + (e.kind === 'eat' ? 600 : 0);
+  });
 }
 
 /** Is this ride carrying this minute? (Its lift runs, and so does every stretch of it between the two stations.) */
@@ -1330,22 +1381,10 @@ function tablesFor(net: Network, who: number): Tables {
     // the way to lunch, the same way: from every place to the nearest door
     food.push(lunchField(net, skill, doors, who));
     // and the way to the village on the mountain, for those who came to see it
-    const see = new Float32Array(out.length).fill(Infinity);
-    if (net.square >= 0) {
-      see[net.square] = 0;
-      for (let pass = 0; pass < out.length + 2; pass++) {
-        let changed = false;
-        for (const e of kept) {
-          if (e.kind === 'eat' || e.kind === 'see' || (e.kind === 'run' && (e.shut || e.soft || tooHard(e, skill, who)))) continue;
-          const cost = timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 : 0);
-          if (see[e.to] + cost < see[e.from]) {
-            see[e.from] = see[e.to] + cost;
-            changed = true;
-          }
-        }
-        if (!changed) break;
-      }
-    }
+    const see = nearest(out.length, kept, net.square >= 0 ? [net.square] : [], (e) => {
+      if (e.kind === 'eat' || e.kind === 'see' || (e.kind === 'run' && (e.shut || e.soft || tooHard(e, skill, who)))) return -1;
+      return timeOf(e, skill) * (e.kind === 'run' && e.cls > skill ? 2 : 1) + (e.kind === 'lift' ? 60 : 0);
+    });
     sight.push(see);
     // what lies ahead is worth less the longer it takes to get to
     const val = new Float32Array(out.length);

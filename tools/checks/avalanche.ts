@@ -2,7 +2,7 @@ import { generateWorld, shapeOf } from '../../src/gen/terrain';
 import { scatterWorld } from '../../src/gen/scatter';
 import { Resort } from '../../src/sim/resort';
 import { Session } from '../../src/game/session';
-import { DANGER_WORDS } from '../../src/sim/avalanche';
+import { BLAST_AGAIN, DANGER_WORDS, blastRound } from '../../src/sim/avalanche';
 import { YEAR_DAYS, WINTER_DAYS } from '../../src/sim/clock';
 
 // Avalanches: the paths a mountain has, how the danger goes through a winter, and what blasting changes.
@@ -42,7 +42,6 @@ for (const seed of seeds) {
     let acc = 0;
     let peak = 0;
     let seenDay = 0;
-    let blastDay = 0;
     while (c.day <= winters * YEAR_DAYS) {
       const before = c.hour;
       c.step(60);
@@ -59,10 +58,12 @@ for (const seed of seeds) {
         for (const r of av.step(w, acc, c.day, c.hour)) natural[r.size]++;
         acc = 0;
       }
-      if (blast && c.hour >= 6.25 && blastDay !== c.day) {
-        blastDay = c.day;
+      // the team's rounds, as the game runs them: at dawn from the level set, every four hours after it from "high"
+      const round = blastRound(before, c.hour);
+      if (blast && round >= 0) {
+        const from = round === 0 ? blast : Math.max(blast, BLAST_AGAIN);
         for (const p of av.paths) {
-          if (av.level(w, p) < blast) continue;
+          if (av.level(w, p) < from) continue;
           const size = av.size(w, p, true);
           shots++;
           shot[size]++;
@@ -82,7 +83,7 @@ for (const seed of seeds) {
       }
     }
     const all = days.reduce((a, b) => a + b, 0) || 1;
-    console.log(`   ${winters} winters, ${blast ? `every path shot at dawn from "${DANGER_WORDS[blast]}"` : 'left alone'}: path-days at noon ${[1, 2, 3, 4, 5].map((l) => `${DANGER_WORDS[l]} ${Math.round((days[l] / all) * 100)}%`).join(', ')}; the mountain's worst path on a day: ${[1, 2, 3, 4, 5].map((l) => `${DANGER_WORDS[l]} ${worst[l]}`).join(', ')} days; highest index ${peak.toFixed(1)}`);
+    console.log(`   ${winters} winters, ${blast ? `every path shot at dawn from "${DANGER_WORDS[blast]}" and on the later rounds` : 'left alone'}: path-days at noon ${[1, 2, 3, 4, 5].map((l) => `${DANGER_WORDS[l]} ${Math.round((days[l] / all) * 100)}%`).join(', ')}; the mountain's worst path on a day: ${[1, 2, 3, 4, 5].map((l) => `${DANGER_WORDS[l]} ${worst[l]}`).join(', ')} days; highest index ${peak.toFixed(1)}`);
     console.log(`      slides by themselves a winter: ${[1, 2, 3, 4].map((sz) => `size ${sz}: ${(natural[sz] / winters).toFixed(1)}`).join(', ')}${blast ? `; shots a winter ${Math.round(shots / winters)} (nothing came down ${Math.round(shot[0] / winters)}, size 1: ${Math.round(shot[1] / winters)}, 2: ${Math.round(shot[2] / winters)}, 3: ${Math.round(shot[3] / winters)})` : ''}`);
   }
 }

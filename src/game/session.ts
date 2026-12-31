@@ -6,7 +6,7 @@ import { GoalDef, Goals, GoalsSave, SeasonReport } from '../sim/goals';
 import { Grooming } from '../sim/grooming';
 import { LIFT_TYPES, PACE_ORDER, liftCapacity, onSnow } from '../sim/liftTypes';
 import { DayStats, GuestState, People } from '../sim/people';
-import { AvPath, AvSave, BLAST_HOUR, BLAST_REACH, BLAST_SHOTS, BUILDING_REPAIR, CAUGHT_COST, CLEARED_HOUR, CLEAR_COST_PER_M, DANGER_WORDS, SHOT_COST, SIZE_WORDS, TOWER_REPAIR } from '../sim/avalanche';
+import { AvPath, AvSave, BLAST_AGAIN, BLAST_HOUR, BLAST_REACH, BLAST_SHOTS, blastRound, BUILDING_REPAIR, CAUGHT_COST, CLEARED_HOUR, CLEAR_COST_PER_M, DANGER_WORDS, SHOT_COST, SIZE_WORDS, TOWER_REPAIR } from '../sim/avalanche';
 import { BUILDING_TYPES, BUS_MOST, Building, CANNON_TARGET, FULL_CARS, HELICOPTER_AFTER, HELICOPTER_COST, LIGHT_POWER_PER_M, DORM_BEDS, PARKING_FEES, PER_CAR, PER_CAR_SHARED, RUN_STEP, Resort, SLED_COST, SNOW_COST, SNOW_MIN, TRANSPORT, runsInParts, sectionName , Run, RunUse } from '../sim/resort';
 import { SKI, XC } from '../sim/network';
 import { AHEAD_COME, AHEAD_SHARE, CLAIMS, COACH_COMES, Management, ManagementSave, POWER_SHARE, RAIL_COMES, skiersByDate, walkersByDate } from '../sim/management';
@@ -108,6 +108,8 @@ export class Session {
   private slideHours = 0;
   /** the day the team last shot something */
   private blastedDay = -1;
+  /** the day on which a later round that brought nothing down was last told */
+  private heldDay = -1;
   /** runs shut by avalanches, as last announced: roped off for the danger (the path's name), or buried ('') */
   private roped = new Map<number, string>();
   private goalsAt = 0;
@@ -304,7 +306,9 @@ export class Session {
     }
     resort.on((e) => {
       // (what a run is today, and whom a lift carries, decide where each kind of visitor can go at all)
-      if (e.kind === 'runs' || e.kind === 'lifts' || e.kind === 'buildings' || e.kind === 'uses') this.networkStale = true;
+      // (a lift run at another pace changes its rides' times and nothing else: the network is not drawn again for it)
+      if (e.kind === 'lifts' && e.pace) this.paceStale = true;
+      else if (e.kind === 'runs' || e.kind === 'lifts' || e.kind === 'buildings' || e.kind === 'uses') this.networkStale = true;
       if (e.kind === 'buildings') this.halls = null;
       if (e.kind === 'status' || e.kind === 'lifts') this.reportLifts();
       if (e.kind === 'status') this.people.doorsStale = true;
@@ -413,6 +417,10 @@ export class Session {
   step(real: number): { dt: number; newDay: boolean } {
     if (this.seasonSeen !== this.clock.winter) this.turnSeason();
     if (this.networkStale) this.redraw();
+    else if (this.paceStale) {
+      this.paceStale = false;
+      this.people.repace();
+    }
     const eco = this.economy;
     const p = this.people;
     const w = this.weather;
@@ -497,7 +505,8 @@ export class Session {
       // the avalanche paths load and settle with the weather, and may let go
       if (!this.replaying && this.clock.winter) {
         this.slideHours += passed;
-        if (before < BLAST_HOUR && this.clock.hour >= BLAST_HOUR) this.blast();
+        const round = blastRound(before, this.clock.hour);
+        if (round >= 0) this.blast(round === 0);
         if (this.slideHours >= 0.5) {
           const hours = this.slideHours;
           this.slideHours = 0;
@@ -898,8 +907,11 @@ export class Session {
   private redraw(): void {
     this.decide(false);
     this.networkStale = false;
+    this.paceStale = false;
     this.people.rebuild();
   }
+  /** a lift's pace has changed since the rides' times were last reckoned */
+  private paceStale = false;
   /** the calendar's season as last seen: the winter's twenty days, or the rest of the year */
   private seasonSeen = true;
   /** centimetres of machine snow laid tonight, summed over the runs: for the morning report */
@@ -1085,8 +1097,10 @@ export class Session {
     const sw = av.sweep(resort, p, size);
     const hour = this.clock.hour;
     const day = this.clock.day;
-    // the team's own slides are cleared by ten; one in the night by ten as well; one by day lies until the snowcats have been out
-    const until = blasted || hour < 7 ? day + CLEARED_HOUR / 24 : hour >= 19 ? day + 1 + CLEARED_HOUR / 24 : day + 1 + 7 / 24;
+    // the team's own slides are small and the snowcats stand by: cleared by ten after the morning round, as long after a later one;
+    // one that came by itself in the night is cleared by ten as well; one by day lies until the snowcats have been out
+    const shotClear = hour >= 6 && hour < 7 ? day + CLEARED_HOUR / 24 : this.stamp + (CLEARED_HOUR - BLAST_HOUR) / 24;
+    const until = blasted ? shotClear : hour < 7 ? day + CLEARED_HOUR / 24 : hour >= 19 ? day + 1 + CLEARED_HOUR / 24 : day + 1 + 7 / 24;
     let cost = 0;
     const runs: string[] = [];
     for (const r of sw.runs) {
@@ -1145,8 +1159,12 @@ export class Session {
     return { hit, caught, runs, lifts: [...towers.keys()].map((l) => l.name), towers: broken, buildings, cost };
   }
 
-  /** Before the lifts open: the blasting team shoots the loaded paths over the resort, the worst first. */
-  private blast(): void {
+  /**
+   * The blasting team shoots the loaded paths over the resort, the worst first: before the lifts open
+   * and on its rounds through the day and night, from the level set on the post's card (the later
+   * rounds from "considerable" at the least).
+   */
+  private blast(dawn: boolean): void {
     const resort = this.resort;
     const av = resort.avalanches;
     const w = this.weather;
@@ -1159,8 +1177,9 @@ export class Session {
     let cost = 0;
     const buried: string[] = [];
     const broken: string[] = [];
+    const from = dawn ? av.threshold : Math.max(av.threshold, BLAST_AGAIN);
     for (const p of av.threatening(w)) {
-      if (av.level(w, p) < av.threshold) continue;
+      if (av.level(w, p) < from) continue;
       const post = posts.filter((b) => (left.get(b) ?? 0) > 0 && Math.hypot(b.x - p.x, b.z - p.z) <= BLAST_REACH).sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0];
       if (!post) continue;
       left.set(post, (left.get(post) ?? 0) - 1);
@@ -1177,10 +1196,20 @@ export class Session {
       for (const l of [...out.lifts, ...out.buildings]) if (!broken.includes(l)) broken.push(l);
     }
     if (!shots) return;
-    this.blastedDay = this.clock.day;
+    if (dawn) this.blastedDay = this.clock.day;
     this.economy.pay('avalanche', shots * SHOT_COST);
-    let text = `The blasting team shot ${shots === 1 ? 'one slope' : `${shots} slopes`} at dawn: ${came === 0 ? 'nothing came down, they hold' : came === 1 ? 'one slide came down' : `${came} slides came down`}`;
-    if (buried.length) text += `. ${list(buried)} ${buried.length === 1 ? 'is' : 'are'} buried and ${buried.length === 1 ? 'opens' : 'open'} at ten`;
+    // a later round that brought nothing down is the team's routine: told once a day, so that it is known to be out
+    if (!dawn && !came) {
+      if (this.heldDay === this.clock.day) {
+        this.ropes(true);
+        return;
+      }
+      this.heldDay = this.clock.day;
+    }
+    const clock = (h: number) => `${Math.floor(h + 1e-6) % 24}:${String(Math.floor(((h + 1e-6) % 1) * 60)).padStart(2, '0')}`;
+    let text = `The blasting team ${dawn ? 'shot' : 'went out again and shot'} ${shots === 1 ? 'one slope' : `${shots} slopes`} ${dawn ? 'at dawn' : `at ${clock(this.clock.hour)}`}: ${came === 0 ? 'nothing came down, they hold' : came === 1 ? 'one slide came down' : `${came} slides came down`}`;
+    if (buried.length) text += `. ${list(buried)} ${buried.length === 1 ? 'is' : 'are'} buried and ${dawn ? `${buried.length === 1 ? 'opens' : 'open'} at ten` : `cleared by ${clock(this.clock.hour + CLEARED_HOUR - BLAST_HOUR)}`}`;
+    if (!dawn && !came) text += '. It goes out every two hours while the snow keeps loading them';
     if (broken.length) text += `. ${list(broken)} ${broken.length === 1 ? 'was' : 'were'} hit and ${broken.length === 1 ? 'is' : 'are'} shut for repair`;
     this.news(`${text}. Cost € ${Math.round(cost).toLocaleString('en')}`, broken.length ? 'bad' : buried.length ? 'warn' : '');
     this.ropes(true);

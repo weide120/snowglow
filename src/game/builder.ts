@@ -987,7 +987,7 @@ export function createBuilder(d: BuilderDeps): Builder {
                 : built.kind === 'workshop'
                   ? `${built.name} is at work: the lifts cost a third less to keep up`
                   : built.kind === 'blast'
-                    ? `${built.name} is manned: the team shoots the slopes over the resort at dawn`
+                    ? `${built.name} is manned: the team shoots the slopes over the resort at dawn, and again through a snowfall`
                     : `${built.name} is open`,
         );
         // look at what was just built, with its switches
@@ -1410,7 +1410,7 @@ export function createBuilder(d: BuilderDeps): Builder {
               : building.kind === 'garage'
                 ? [['Lost to driving now', `${resort.groomTravel().toFixed(1)} ha a night`], ['Upkeep a day', money(t.cost * 0.0006)], ['Cost', money(t.cost)]]
                 : building.kind === 'blast'
-                  ? [['Paths over the resort', String(overResort().length)], ['Within reach from here', ok ? String(overResort().filter((q) => Math.hypot(q.x - p!.x, q.z - p!.z) <= BLAST_REACH).length) : '–'], ['Shots a morning', `up to ${BLAST_SHOTS}`], ['A shot', `€ ${SHOT_COST}`], ['Wages a day', money(t.staffPerDay)], ['Cost', money(t.cost)]]
+                  ? [['Paths over the resort', String(overResort().length)], ['Within reach from here', ok ? String(overResort().filter((q) => Math.hypot(q.x - p!.x, q.z - p!.z) <= BLAST_REACH).length) : '–'], ['Shots a round', `up to ${BLAST_SHOTS}`], ['A shot', `€ ${SHOT_COST}`], ['Wages a day', money(t.staffPerDay)], ['Cost', money(t.cost)]]
                   : [['Lift upkeep now', `${money((eco?.liftUpkeep ?? 0))} a day`], ['It would save', `${money(resort.hasWorkshop ? 0 : (eco?.liftUpkeep ?? 0) * WORKSHOP_SAVING)} a day`], ['Wages a day', money(t.staffPerDay)], ['Cost', money(t.cost)]];
       const turning: CardAction[] = [{ id: 'turnLeft', label: '↺ Turn' }, { id: 'turnRight', label: 'Turn ↻' }];
       const mover = building.moving >= 0 ? resort.buildings.find((b) => b.id === building.moving) : null;
@@ -1937,7 +1937,7 @@ export function createBuilder(d: BuilderDeps): Builder {
             resort.waysIn()[0].building === b
               ? 'Where the resort begins. Visitors park here, walk to a lift station within a few hundred metres, and have to be able to ski back down to it at the end of the day. Moving it moves the start of the resort.'
               : 'A way in of its own. People who leave the car here start and end the day here: they walk to a lift station within about 330 m, and a run has to bring them back down. The ski bus joins it to the village and the other car parks (Running the resort, Getting here). When every place is taken the rest drive on; people who sleep in the village need none.',
-          blast: `At dawn the team shoots the slopes over the resort that have reached the level you set: up to ${BLAST_SHOTS} a morning, within ${(BLAST_REACH / 1000).toFixed(1)} km. Shot early, a slope lets go a small slide or none, and it is cleared by ten. Left alone it comes bigger, and by day. “Moderate” takes about twice the shots; “high” saves shots and lets more come down by itself.`,
+          blast: `The team shoots the slopes over the resort that have reached the level you set: at dawn, and every two hours after that, day and night, so that a snowfall cannot load them behind its back. Up to ${BLAST_SHOTS} a round, within ${(BLAST_REACH / 1000).toFixed(1)} km. Shot early, a slope lets go a small slide or none, and the piste is cleared within four hours (by ten after the dawn round). “Considerable” keeps the slopes from getting to “high” at all: more shots, and hardly a rope or a buried piste. “High” saves shots, and small slides come down onto the runs. “Moderate” adds a wider sweep at dawn only.`,
         };
         return {
           title: b.name,

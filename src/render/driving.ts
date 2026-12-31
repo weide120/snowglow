@@ -333,22 +333,33 @@ export function createDriving(world: World, road: Roadway) {
     c.hidden = p.under[A[3]] > 0;
   };
 
-  /** What is in the way: circles of [x, z, radius, how fast it goes along x and z, whose (-1 a person)]. */
-  let block: number[] = [];
-  const blockAll = (walkers: Walkers): void => {
-    block = [];
-    const put = (q: Pose, k: CarKind, v: number, who: number, at: number[]): void => {
-      const sx = Math.sin(q.yaw);
-      const sz = Math.cos(q.yaw);
-      for (const f of at) block.push(q.x + sx * k.long * f, q.z + sz * k.long * f, 1.25, sx * v, sz * v, who);
-    };
-    cars.forEach((c, i) => {
-      if (!c.ready && !c.hidden) put(c, CAR_KINDS[c.kind], c.way[c.leg].back ? -c.v : c.v, i, [-0.58, 0, 0.58]);
-    });
-    buses.forEach((b, i) => put(b, BUS_KIND, b.v, 1000 + i, [-0.86, -0.5, -0.15, 0.15, 0.5, 0.86]));
+  /**
+   * What is in the way: circles of [x, z, radius, how fast it goes along x and z, whose (-1 a person)].
+   * The cars and buses, which move with every step, and after them the people, who are where they
+   * were told to be for all the steps of one call.
+   */
+  const block: number[] = [];
+  const afoot: number[] = [];
+  const CAR_AT = [-0.58, 0, 0.58];
+  const BUS_AT = [-0.86, -0.5, -0.15, 0.15, 0.5, 0.86];
+  const put = (q: Pose, k: CarKind, v: number, who: number, at: number[]): void => {
+    const sx = Math.sin(q.yaw);
+    const sz = Math.cos(q.yaw);
+    for (const f of at) block.push(q.x + sx * k.long * f, q.z + sz * k.long * f, 1.25, sx * v, sz * v, who);
+  };
+  const blockAll = (): void => {
+    block.length = 0;
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      if (!c.ready && !c.hidden) put(c, CAR_KINDS[c.kind], c.way[c.leg].back ? -c.v : c.v, i, CAR_AT);
+    }
+    for (let i = 0; i < buses.length; i++) put(buses[i], BUS_KIND, buses[i].v, 1000 + i, BUS_AT);
+  };
+  const blockAfoot = (walkers: Walkers): void => {
+    afoot.length = 0;
     for (let i = 0; i + 3 < walkers.length; i += 4) {
-      block.push(walkers[i], walkers[i + 1], 0.75, 0, 0, -1);
-      block.push(walkers[i + 2], walkers[i + 3], 0.75, 0, 0, -1);
+      afoot.push(walkers[i], walkers[i + 1], 0.75, 0, 0, -1);
+      afoot.push(walkers[i + 2], walkers[i + 3], 0.75, 0, 0, -1);
     }
   };
   let ahead = Infinity;
@@ -360,14 +371,30 @@ export function createDriving(world: World, road: Roadway) {
     ahead = Infinity;
     aheadV = 0;
     aheadWho = 0;
+    // (where the way begins is the same for everything in the way: worked out once, not for each)
+    at(s0, F);
+    fromX = F[0];
+    fromZ = F[2];
+    scan(block, at, s0, reach, half, self, blind, cx, cz);
+    scan(afoot, at, s0, reach, half, self, blind, cx, cz);
+  };
+  let fromX = 0;
+  let fromZ = 0;
+  const scan = (block: number[], at: (s: number, out: number[]) => number[], s0: number, reach: number, half: number, self: number, blind: boolean, cx: number, cz: number): void => {
+    // (whatever is further off than this cannot be met within `reach`: the longest of them, a bus, with
+    // its width and the other's, comes to less than fourteen metres. Most of the list goes out here.)
+    const far = (reach + 14) * (reach + 14);
     for (let i = 0; i < block.length; i += 6) {
       if (block[i + 5] === self || (blind && block[i + 5] >= 0)) continue;
       const ox = block[i];
       const oz = block[i + 1];
-      if (Math.hypot(ox - cx, oz - cz) > reach + 14) continue;
+      if ((ox - cx) * (ox - cx) + (oz - cz) * (oz - cz) > far) continue;
       const r = block[i + 2] + half + 0.2;
       for (let d = 0; d < Math.min(reach, ahead); d += 1.2) {
-        at(s0 + d, F);
+        if (d === 0) {
+          F[0] = fromX;
+          F[2] = fromZ;
+        } else at(s0 + d, F);
         const e = Math.hypot(F[0] - ox, F[2] - oz);
         if (e > r + 6) {
           d += e - r - 5;
@@ -769,8 +796,9 @@ export function createDriving(world: World, road: Roadway) {
       const n = Math.max(1, Math.ceil(all / 0.12));
       if (dt > 0) {
         keep(all, hour, village, eye);
+        blockAfoot(walkers);
         for (let i = 0; i < n; i++) {
-          blockAll(walkers);
+          blockAll();
           runBuses(want, all / n);
           drive(all / n);
         }

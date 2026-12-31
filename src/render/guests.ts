@@ -33,10 +33,19 @@ export const jacketOf = (look: number): RGB => {
  * the skis and the board are left at the door.)
  */
 export function wearOf(g: { look: number; kind: number; board?: boolean; at?: { kind: string } | null }, out: THREE.InstancedBufferAttribute, i: number): void {
-  const c = jacketOf(g.look);
+  const look = g.look;
+  const known = look >= 0 && look < LOOKS && Math.floor(look) === look;
+  const c = known ? null : jacketOf(look);
+  const r = c ? c[0] : WORN[look * 3];
+  const gr = c ? c[1] : WORN[look * 3 + 1];
+  const b = c ? c[2] : WORN[look * 3 + 2];
   const geared = (g.kind === ON_SKIS || g.kind === XC) && !(g.at && g.at.kind !== 'kinder');
-  out.setXYZ(i, geared && !g.board ? c[0] : -c[0], geared && g.board ? -c[1] : c[1], c[2]);
+  out.setXYZ(i, geared && !g.board ? r : -r, geared && g.board ? -gr : gr, b);
 }
+/** The looks the simulation hands out, and the jacket of each: this is asked for every person in every frame. */
+const LOOKS = 997;
+const WORN = new Float64Array(LOOKS * 3);
+for (let look = 0; look < LOOKS; look++) WORN.set(jacketOf(look), look * 3);
 
 /** People are drawn larger than life so they read from a tycoon camera. */
 export const PERSON_SCALE = 1.6;

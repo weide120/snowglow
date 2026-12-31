@@ -44,7 +44,7 @@ import { courseSpot } from './sim/race';
 import { racePanel, raceWord } from './ui/race';
 import { AIM_HEX, liftGoing, wishAt, wishLines, wishNote } from './ui/wishes';
 import { createSlides } from './render/slides';
-import { BLAST_REACH, DANGER_WORDS, SIZE_WORDS } from './sim/avalanche';
+import { BLAST_AGAIN, BLAST_REACH, DANGER_WORDS, SIZE_WORDS } from './sim/avalanche';
 import { createPipeline } from './render/post';
 import { createPrecipitation } from './render/precip';
 import { createPropMaterial } from './render/props';
@@ -1242,7 +1242,7 @@ async function boot(): Promise<void> {
         if (!clock.winter) return `${how} In summer nothing slides: this is where the avalanches run in winter.`;
         const b = av.bulletin(w);
         const posts = resort.buildings.filter((x) => x.kind === 'blast' && x.open);
-        const team = posts.length ? `Your blasting team shoots the paths over the resort at dawn, from “${DANGER_WORDS[av.threshold]}” up.` : b.paths.length ? 'There is no avalanche post: nothing brings them down before they come by themselves.' : '';
+        const team = posts.length ? `Your blasting team shoots the paths over the resort from “${DANGER_WORDS[av.threshold]}” up at dawn, and every two hours after that, day and night${av.threshold < BLAST_AGAIN ? `, from “${DANGER_WORDS[BLAST_AGAIN]}” up` : ''}.` : b.paths.length ? 'There is no avalanche post: nothing brings them down before they come by themselves.' : '';
         if (!b.paths.length) return `${how} On the mountain today: ${DANGER_WORDS[b.general]}. No path reaches anything of yours.`;
         const worst = b.paths[0];
         return `${how} On the mountain today: ${DANGER_WORDS[b.general]}. Over the resort: ${b.paths.length === 1 ? 'one path' : `${b.paths.length} paths`}, the worst ${worst.name} above ${session.under(worst)} (${DANGER_WORDS[av.level(w, worst)]}). ${team}`;

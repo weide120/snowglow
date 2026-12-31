@@ -3,7 +3,7 @@ import { mulberry32 } from '../core/rng';
 import { CLOSE_HOUR, Clock, EVENING_CLOSE, EVENING_OPEN, OPEN_HOUR, SECONDS_PER_HOUR, sunsetHour } from './clock';
 import { LiftLine, sampleLiftLine } from './liftLine';
 import { LIFT_TYPES, LiftType, carrierCount, ropeSpeed, onSnow } from './liftTypes';
-import { BIKE, BOARD_GLIDE, FEET, NetEdge, Network, SKI, Tables, XC, trackLiking, trackSpeed, aheadWith, bikeSpeed, buildNetwork, carrying, doorsReached, homeAsItStands, liftNeeds, fit, hikeLiking, hikeSpeed, later, liking, lunchWithRoom, skiSpeed, solveNetwork, tablesOf, timeOf, stretchWorth, trailPace, lookout, sightGain } from './network';
+import { BIKE, BOARD_GLIDE, FEET, NetEdge, Network, SKI, Tables, XC, trackLiking, trackSpeed, aheadWith, bikeSpeed, buildNetwork, repaceNetwork, carrying, doorsReached, homeAsItStands, liftNeeds, fit, hikeLiking, hikeSpeed, later, liking, lunchWithRoom, skiSpeed, solveNetwork, tablesOf, timeOf, stretchWorth, trailPace, lookout, sightGain } from './network';
 
 import { BUILDING_TYPES, Building, BusLine, HELICOPTER_AFTER, hasExtra, seatsOf, spendFactor, Lift, PARKING_LOT, PER_CAR, PER_CAR_SHARED, RUN_STEP, Resort, Run, BARE_CM, SNOW_GOOD, SNOW_MIN, SUMMER_FUN, SUNSET_OPEN, TRANSPORT, VIEW_MEAL, WayIn, sectionsRun, terraceSeats, viewBonus, bikeLineOffset, sharedLineOffset } from './resort';
 import { VIEW_FINE } from './scenery';
@@ -784,6 +784,8 @@ export class People {
   private lunchFree: Record<number, Float32Array[]> = {};
   private lunchFull = false;
   private lunchKnown = false;
+  /** is the step being taken the one the picture will show? Which way a skier faces is worked out only then. */
+  private seen = true;
   /** the rides that are not carrying, as last looked (every twenty seconds); empty while every lift carries */
   private standing = '';
   /** the way home without those rides, by kind, way in and level; worked out when someone needs it */
@@ -934,6 +936,21 @@ export class People {
   private doors(): void {
     const d = doorsReached(this.net);
     this.resort.setReached(d.reached, d.known);
+  }
+
+  /**
+   * A lift is run at another pace (its queue asked for it, or the owner did). The network stands as it
+   * stood: only the rides' times and the carriers on the rope change, so nobody is put back on it and
+   * nobody has to think again; what was reckoned from the old times is reckoned anew.
+   */
+  repace(): void {
+    repaceNetwork(this.net);
+    for (const lr of this.lifts.values()) lr.refit();
+    this.aheadIn = 0;
+    this.lunchKnown = false;
+    this.homeNow.clear();
+    this.homeThen.clear();
+    this.measureDemand(this.evening ? this.eveningDemand : this.demand);
   }
 
   /** Runs or lifts were built, moved or removed: redraw the network and put everyone back on it. */
@@ -1571,9 +1588,12 @@ export class People {
     let left = dt;
     while (left > 1e-6) {
       const h = Math.min(1, left);
+      // (of the steps one call takes, only the last is ever seen)
+      this.seen = left - h <= 1e-6;
       this.tick(h);
       left -= h;
     }
+    this.seen = true;
   }
 
   /** A new day: yesterday goes into the books. */
@@ -3761,25 +3781,35 @@ export class People {
     const uz = dz / g.wlen;
     const side = (((g.id * 0.6180339887) % 1) * 2 - 1) * (g.onFoot ? Math.min(WALK_APART, g.wlen * 0.05) : Math.min(WALK_APART * 1.8, g.wlen * 0.08));
     let bow = Math.sin(Math.PI * f) * side;
-    let turn = ((Math.PI * side) / g.wlen) * Math.cos(Math.PI * f);
-    g.lean = 0;
-    if (!g.onFoot && g.wlen > 30) {
-      // downhill on skis nobody runs dead straight: easy turns, the wider the more it falls, none at either end
+    // downhill on skis nobody runs dead straight: easy turns, the wider the more it falls, none at either end
+    const turns = !g.onFoot && g.wlen > 30;
+    let swing = 0;
+    let k = 0;
+    let at = 0;
+    let ease = 0;
+    if (turns) {
       const w = this.resort.world;
       const falls = (w.heightAt(g.wx0, g.wz0) - w.heightAt(g.wx1, g.wz1)) / g.wlen;
-      const swing = Math.min(1, Math.max(0, falls - 0.02) / 0.08) * (1.1 + ((g.id * 0.5698402910) % 1));
-      const k = 6.283 / (24 + 14 * ((g.id * 0.7548776662) % 1));
-      const at = g.s * k + g.id;
-      const ease = Math.sin(Math.PI * f);
+      swing = Math.min(1, Math.max(0, falls - 0.02) / 0.08) * (1.1 + ((g.id * 0.5698402910) % 1));
+      k = 6.283 / (24 + 14 * ((g.id * 0.7548776662) % 1));
+      at = g.s * k + g.id;
+      ease = Math.sin(Math.PI * f);
       bow += swing * ease * Math.sin(at);
-      turn += swing * (ease * k * Math.cos(at) + (Math.PI / g.wlen) * Math.cos(Math.PI * f) * Math.sin(at));
-      g.lean = -Math.cos(at) * 0.1 * swing * ease;
     }
     g.x = g.wx0 + dx * f - uz * bow;
     g.z = g.wz0 + dz * f + ux * bow;
-    const hl = Math.hypot(1, turn);
-    g.hx = (ux - uz * turn) / hl;
-    g.hz = (uz + ux * turn) / hl;
+    // which way they face and how they lean is for the eye alone: on the step that is seen, and on the last of the way
+    if (this.seen || f >= 1) {
+      let turn = ((Math.PI * side) / g.wlen) * Math.cos(Math.PI * f);
+      g.lean = 0;
+      if (turns) {
+        turn += swing * (ease * k * Math.cos(at) + (Math.PI / g.wlen) * Math.cos(Math.PI * f) * Math.sin(at));
+        g.lean = -Math.cos(at) * 0.1 * swing * ease;
+      }
+      const hl = Math.hypot(1, turn);
+      g.hx = (ux - uz * turn) / hl;
+      g.hz = (uz + ux * turn) / hl;
+    }
     if (f >= 1) {
       g.state = GuestState.Decide;
       g.speed = 0;
@@ -4095,6 +4125,27 @@ export class People {
     }
   }
 
+  /**
+   * A skier's heading, along the run and swung by the turn, and their lean: `o` is how far they
+   * had come over from the line of the run before (1: all the way), over `reach` metres.
+   */
+  private face(g: Guest, tx: number, tz: number, swing: number, turn: number, carve: number, o: number, reach: number): void {
+    const edge = Math.cos(g.phase);
+    const across = ((edge * swing * 6.283) / turn) * 1;
+    const hl = Math.hypot(1, across);
+    g.hx = (tx - tz * across) / hl;
+    g.hz = (tz + tx * across) / hl;
+    if (o < 1) {
+      const turning = (6 * o * (1 - o)) / reach;
+      const vx = g.hx - g.offX * turning;
+      const vz = g.hz - g.offZ * turning;
+      const vl = Math.hypot(vx, vz) || 1;
+      g.hx = vx / vl;
+      g.hz = vz / vl;
+    }
+    g.lean = -edge * 0.4 * carve;
+  }
+
   private ski(g: Guest, h: number): void {
     if (g.edge!.who !== SKI || g.edge!.carry >= 1) {
       this.hike(g, h);
@@ -4171,26 +4222,18 @@ export class People {
       g.offZ = wasZ - g.z;
       g.over = Math.hypot(g.offX, g.offZ) < 0.3 + g.speed * h ? 1 : 0;
     }
-    // heading: along the run, swung by the turn
-    const across = ((Math.cos(g.phase) * swing * 6.283) / turn) * 1;
-    const hl = Math.hypot(1, across);
-    g.hx = (tx - tz * across) / hl;
-    g.hz = (tz + tx * across) / hl;
-    if (g.over < 1) {
-      const o = g.over;
+    const o = g.over;
+    let reach = 0;
+    if (o < 1) {
       const still = 1 - o * o * (3 - 2 * o);
       g.x += g.offX * still;
       g.z += g.offZ * still;
-      const reach = Math.max(24, Math.hypot(g.offX, g.offZ) * 3.5);
-      const turning = (6 * o * (1 - o)) / reach;
-      const vx = g.hx - g.offX * turning;
-      const vz = g.hz - g.offZ * turning;
-      const vl = Math.hypot(vx, vz) || 1;
-      g.hx = vx / vl;
-      g.hz = vz / vl;
+      reach = Math.max(24, Math.hypot(g.offX, g.offZ) * 3.5);
       g.over = Math.min(1, o + (g.speed * h) / reach);
     }
-    g.lean = -Math.cos(g.phase) * 0.4 * carve;
+    // which way they face and how far they lean is for the eye alone: on the step that is seen (and, below, on the last one skied)
+    const seen = this.seen;
+    if (seen) this.face(g, tx, tz, swing, turn, carve, o, reach);
 
     // tracks in the snow
     const n = this.trafficN;
@@ -4203,11 +4246,13 @@ export class People {
 
     // now and then someone is hurt (about two in a thousand visitors a day): more often out of their depth, on a worn surface, and at speed
     if (g.speed > 3 && this.rnd() < h * 3e-6 * this.accidents * (e.cls > k ? 5 : 1) * (2.5 - 1.5 * run.surface) * (g.speed > 14 ? 1.5 : 1) * (run.feature === 'park' ? PARK_FALLS : 1) * (e.thin >= 1 ? THIN_FALLS : 1)) {
+      if (!seen) this.face(g, tx, tz, swing, turn, carve, o, reach);
       this.hurt(g, run);
       return;
     }
     // out of their depth, people fall
     if (e.cls > k && g.speed > 3 && this.rnd() < h * 0.003) {
+      if (!seen) this.face(g, tx, tz, swing, turn, carve, o, reach);
       g.state = GuestState.Down;
       g.pose = POSE.down;
       g.timer = 5 + this.rnd() * 6;
@@ -4218,6 +4263,7 @@ export class People {
     }
 
     if (g.s >= e.i1 * RUN_STEP) {
+      if (!seen) this.face(g, tx, tz, swing, turn, carve, o, reach);
       this.finished(g, e, run);
       if (g.pause) {
         // stopped at the side: a look round, and then the choice of where to go from here

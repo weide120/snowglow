@@ -679,7 +679,7 @@ export const BUILDING_TYPES: Record<BuildingKind, BuildingType> = {
   parking: { id: 'parking', name: 'Car park', short: 'Car park', blurb: 'A lot with a ticket hut and a bus stop, and a road in from the valley road: within the price beside it, paid for by the metre further off, dearly up a mountainside. Each car park is a way in of its own: a lift and a run beside it make a second beginning.', role: 'service', places: 0, spend: 0, cost: 60_000, staffPerDay: 140, radius: 27 },
   patrol: { id: 'patrol', name: 'Rescue station', short: 'Rescue', blurb: 'A ski patrol room with a sled, a snowmobile and a landing pad. Someone hurt nearby is reached in minutes instead of waiting for the helicopter.', role: 'service', places: 0, spend: 0, cost: 90_000, staffPerDay: 220, radius: 11 },
   garage: { id: 'garage', name: 'Snowcat garage', short: 'Garage', blurb: 'A shed for the snowcats up on the mountain, with fuel and a pit. The machines start the night beside the runs instead of driving up from the village.', role: 'service', places: 0, spend: 0, cost: 60_000, staffPerDay: 0, radius: 13 },
-  blast: { id: 'blast', name: 'Avalanche post', short: 'Avalanche', blurb: 'The avalanche commission and its blasting team: a hut, a store of charges, a launcher and a weather mast. Before the lifts open they shoot the loaded slopes above your runs, while the slides are still small and nobody is under them.', role: 'service', places: 0, spend: 0, cost: 110_000, staffPerDay: 380, radius: 11 },
+  blast: { id: 'blast', name: 'Avalanche post', short: 'Avalanche', blurb: 'The avalanche commission and its blasting team: a hut, a store of charges, a launcher and a weather mast. Before the lifts open, and again whenever a snowfall loads them, they shoot the slopes above your runs, while the slides are still small and nobody is under them.', role: 'service', places: 0, spend: 0, cost: 110_000, staffPerDay: 380, radius: 11 },
   shop: { id: 'shop', name: 'Sports shop', short: 'Sports shop', blurb: 'Skis and boots for hire, edges ground while you wait. A villager\'s own business: it takes the hire trade the resort does not, and shares it where the resort has a rental of its own.', role: 'service', places: 0, spend: 0, cost: 90_000, staffPerDay: 0, radius: 10 },
   tickets: { id: 'tickets', name: 'Ticket hall', short: 'Ticket hall', blurb: 'A hall at the foot of the lift: tills, pass machines, heated lockers and a boot room. People leave shoes and bags, and start the day without queueing at a hatch in the cold.', role: 'service', places: 0, spend: 0, cost: 85_000, staffPerDay: 190, radius: 11 },
   kinder: { id: 'kinder', name: 'Children\'s area', short: 'Kinderland', blurb: 'A fenced snow garden by the lifts: a carousel, a little igloo, painted animals and a warm room. Parents leave the children for a lesson or a morning; with a conveyor lift beside it, it is where a family\'s skiing begins.', role: 'fun', season: 'winter', places: 160, spend: 12, cost: 70_000, staffPerDay: 260, radius: 15, draw: 0.02 },
@@ -886,7 +886,8 @@ export type ResortEvent =
   | { kind: 'runs' }
   /** what a run is today has changed (skied, a path, neither), or whom a lift carries */
   | { kind: 'uses' }
-  | { kind: 'lifts' }
+  /** a lift was built, changed or removed; with `pace`, all that has changed is how fast one is run (its ride time, and how many carriers are on the rope) */
+  | { kind: 'lifts'; pace?: boolean }
   /** a lift stopped or started */
   | { kind: 'status' }
   /** a hut or a lodge was built, removed, opened or closed */
@@ -1084,9 +1085,11 @@ export class Resort {
     // the grass keeps off a path: stamped again when the paths change
     if (e.kind === 'runs' && this.pathsKey() !== this.pavedFor) this.stampPaved();
     // a hut's neighbours and supply route follow the runs and lifts around it
-    if ((e.kind === 'runs' || e.kind === 'lifts') && this.buildings.length) this.relinkBuildings();
+    // (a lift run at another pace stands where it stood: nothing around it has changed)
+    const paceOnly = e.kind === 'lifts' && !!e.pace;
+    if ((e.kind === 'runs' || e.kind === 'lifts') && !paceOnly && this.buildings.length) this.relinkBuildings();
     // what lies under each avalanche path has to be looked at again
-    if (e.kind === 'runs' || e.kind === 'lifts' || e.kind === 'buildings') this.avalanches.stale = true;
+    if ((e.kind === 'runs' || e.kind === 'lifts' || e.kind === 'buildings') && !paceOnly) this.avalanches.stale = true;
     for (const fn of this.listeners) fn(e);
   }
 
@@ -1801,6 +1804,27 @@ export class Resort {
       this.stampCover(r.rect);
     }
     for (const id of this.coverOf.keys()) if (!alive.has(id)) this.coverOf.delete(id);
+    for (const id of this.coverKept.keys()) if (!alive.has(id)) this.coverKept.delete(id);
+  }
+
+  /** the cells each run's snow is drawn on: see `coverCells` */
+  private coverKept = new Map<number, { line: Float32Array; count: number; width: number; mark: number; cells: Int32Array; at: Int32Array }>();
+
+  /**
+   * The cells a run's snow is drawn on, and for each the point of the run's line it lies nearest. The
+   * snow is looked at every half hour and a run's line hardly ever changes, so they are kept from one
+   * look to the next and worked out again only when the line or the width is no longer what it was.
+   */
+  private coverCells(run: Run): { cells: Int32Array; at: Int32Array } {
+    // (a line moved in place would have the same array: what it holds is looked at too)
+    let mark = 0;
+    for (let p = 0; p < run.count; p++) mark += run.line[p * 3] + run.line[p * 3 + 2] * 1.7;
+    const kept = this.coverKept.get(run.id);
+    if (kept && kept.line === run.line && kept.count === run.count && kept.width === run.width && kept.mark === mark) return kept;
+    const found = this.footprint(run.line, run.count, run.width / 2 + 9);
+    const fresh = { line: run.line, count: run.count, width: run.width, mark, cells: Int32Array.from(found), at: Int32Array.from(found, (k) => this.fpIdx[k]) };
+    this.coverKept.set(run.id, fresh);
+    return fresh;
   }
 
   /** Rewrite the wear and thin-snow layers inside a block of cells from the runs that cross it. */
@@ -1820,9 +1844,9 @@ export class Resort {
       if (!Resort.hits(run.rect, rect)) continue;
       const c = this.coverOf.get(run.id);
       if (!c || c.thin.length !== run.count) continue;
-      const half = run.width / 2;
-      const cells = this.footprint(run.line, run.count, half + 9);
-      for (const k of cells) {
+      const { cells, at } = this.coverCells(run);
+      for (let q = 0; q < cells.length; q++) {
+        const k = cells[q];
         const i = k % n;
         const j = (k / n) | 0;
         if (i < rect.i0 || i > rect.i1 || j < rect.j0 || j > rect.j1) continue;
@@ -1831,9 +1855,9 @@ export class Resort {
         const soft = Math.round(c.soft * 255);
         if (soft > world.pisteSoft[k]) world.pisteSoft[k] = soft;
         const t = (j - rect.j0) * w + (i - rect.i0);
-        const thin = Math.round(c.thin[this.fpIdx[k]] * 25.4);
+        const thin = Math.round(c.thin[at[q]] * 25.4);
         if (thin < thinHere[t]) thinHere[t] = thin;
-        const deep = c.deep[this.fpIdx[k]];
+        const deep = c.deep[at[q]];
         if (deep !== 255 && (world.pisteDeep[k] === 255 || deep > world.pisteDeep[k])) world.pisteDeep[k] = deep;
       }
     }
@@ -3722,7 +3746,7 @@ export class Resort {
         const had = all.filter((p) => this.buildings.some((b) => b.kind === 'blast' && Math.hypot(p.x - b.x, p.z - b.z) <= BLAST_REACH));
         if (!all.length) notes.push('No avalanche path reaches a run, a lift or a house of yours yet: the team would have nothing to shoot');
         else if (!here.length) notes.push(`None of the ${all.length} avalanche paths over your resort starts within ${(BLAST_REACH / 1000).toFixed(1)} km of here`);
-        else notes.push(`${here.length} of the ${all.length} avalanche paths over your resort ${here.length === 1 ? 'starts' : 'start'} within its reach${had.length ? ` (${had.length} already covered by another post)` : ''}; the team shoots up to ${BLAST_SHOTS} a morning`);
+        else notes.push(`${here.length} of the ${all.length} avalanche paths over your resort ${here.length === 1 ? 'starts' : 'start'} within its reach${had.length ? ` (${had.length} already covered by another post)` : ''}; the team shoots up to ${BLAST_SHOTS} a round`);
       }
     }
     // not for the houses that are built to deal with them
@@ -4286,7 +4310,7 @@ export class Resort {
     if (pace !== 'auto' && pace !== l.paceNow) {
       l.paceNow = pace;
       this.fitPace(l);
-      this.emit({ kind: 'lifts' });
+      this.emit({ kind: 'lifts', pace: true });
     } else this.emit({ kind: 'status' });
     this.emit({ kind: 'history' });
   }
@@ -4306,7 +4330,7 @@ export class Resort {
     if (!l || !this.byQueue(l) || l.paceNow === to) return;
     l.paceNow = to;
     this.fitPace(l);
-    this.emit({ kind: 'lifts' });
+    this.emit({ kind: 'lifts', pace: true });
   }
 
   /** A lift with a pace of its own goes back to it once the queue no longer decides (a day with skiing after one without, or the rule changed). */
@@ -4318,7 +4342,7 @@ export class Resort {
       this.fitPace(l);
       changed = true;
     }
-    if (changed) this.emit({ kind: 'lifts' });
+    if (changed) this.emit({ kind: 'lifts', pace: true });
   }
 
   /** Keep a chairlift or gondola running for walkers in summer, or not. */
