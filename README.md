@@ -24,6 +24,8 @@ A recent browser on a computer. The picture is drawn with WebGPU where the brows
 
 Your resorts are saved in your own browser. "Save and load" in the ··· menu also writes a resort to a file that can be carried to another browser or computer.
 
+At snowglow.foo and on itch.io the game counts that it was played, for how many minutes and from which country, without knowing who you are. "Count my play time" in the ··· menu switches that off. A copy of the game run from anywhere else sends nothing. What is sent and what is kept: `src/count.ts` and `tools/count/`.
+
 ## Running it yourself
 
 ```

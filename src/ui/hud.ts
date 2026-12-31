@@ -78,6 +78,8 @@ export interface HudHooks {
   /** open the saved games: copies under a name, and files */
   onSaves(): void;
   onSound(on: boolean): void;
+  /** the play counter's switch; null where the game does not count */
+  count: { readonly on: boolean; setOn(on: boolean): void } | null;
 }
 
 export interface Hud {
@@ -170,6 +172,10 @@ export function createHud(h: HudHooks): Hud {
       <div class="places" id="hud-places"></div>
       <p class="keys"><kbd>Space</kbd> pause · <kbd>,</kbd> <kbd>.</kbd> slower, faster · <kbd>F</kbd> hide the panels</p>
       <p class="info" id="hud-info"></p>
+      <div class="count" id="hud-count" hidden>
+        <div class="grid"><button id="hud-count-on" aria-pressed="false"></button></div>
+        <p class="about">Tells the maker that the game was played, for how many minutes, and from which country. Not who you are, and nothing about your resort.</p>
+      </div>
       <details class="credits" id="hud-credits"><summary>Credits and licences</summary><pre></pre></details>
     </div>`;
   document.body.appendChild(root);
@@ -252,6 +258,21 @@ export function createHud(h: HudHooks): Hud {
     syncSound();
     h.onSound(soundOn);
   });
+  // the play counter: said openly, and switched off here
+  const count = h.count;
+  if (count) {
+    $('#hud-count').hidden = false;
+    const countBtn = $<HTMLButtonElement>('#hud-count-on');
+    const syncCount = () => {
+      countBtn.textContent = count.on ? 'Count my play time: on' : 'Count my play time: off';
+      countBtn.setAttribute('aria-pressed', String(count.on));
+    };
+    syncCount();
+    countBtn.addEventListener('click', () => {
+      count.setOn(!count.on);
+      syncCount();
+    });
+  }
   const musicBtn = $<HTMLButtonElement>('#hud-music');
   let musicOn = h.music;
   const syncMusic = () => {

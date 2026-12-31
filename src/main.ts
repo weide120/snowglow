@@ -73,6 +73,7 @@ import { mmss, moodTone, visitorsPanel } from './ui/panels';
 import { WEATHER_ICON, deg, skyNow, weatherPanel, weatherTone } from './ui/weather';
 import { viewWord } from './sim/scenery';
 import { SIGHTS, isSight } from './sim/sights';
+import { countPlay } from './count';
 import './ui/hud.css';
 
 const params = new URLSearchParams(location.search);
@@ -1025,6 +1026,7 @@ async function boot(): Promise<void> {
     },
     sound: sound.on,
     onSound: (on) => sound.setOn(on),
+    count: countPlay(),
     music: music.on,
     onMusic: (on) => music.setOn(on),
     onHelp: () => help(false),

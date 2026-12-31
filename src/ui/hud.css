@@ -585,6 +585,9 @@
 .pop .shapes button i { font-style: normal; font-size: 10.5px; opacity: 0.62; margin-left: 6px; }
 .pop .shapes button[aria-current='true'] { border-color: #ffb37a; color: #ffd9b8; cursor: default; }
 .pop .places { display: grid; gap: 7px; }
+.pop .count { display: grid; gap: 5px; border-top: 1px solid var(--line); padding-top: 8px; }
+.pop .count[hidden] { display: none; }
+.pop .count .grid { grid-template-columns: 1fr; }
 .pop .credit { font-size: 10.5px; line-height: 1.35; color: var(--dim); }
 .pop details.credits { border-top: 1px solid var(--line); padding-top: 8px; }
 .pop details.credits > summary { cursor: pointer; color: var(--dim); font-size: 11.5px; }
